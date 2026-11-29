@@ -68,7 +68,7 @@ const terminalConnect = async (socket, config) => {
 			return;
 		}
 		if (!hasShell(account)) {
-			socket.emit('host:terminal:error', `The account ${account.username} is not allowed to use the terminal. Turn on shell access for it in Users.`);
+			socket.emit('host:terminal:error', `The account ${account.username} has no shell access, so it cannot open a terminal. Sign in with an account that has shell access.`);
 			return;
 		}
 
