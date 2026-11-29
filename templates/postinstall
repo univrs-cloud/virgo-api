@@ -129,11 +129,6 @@ run_migrations() {
 	/usr/local/bin/node run.js
 }
 
-remove_wetty() {
-	cd "$app_dir/src/migrations" || return
-	/usr/local/bin/node 008_remove_wetty.js
-}
-
 restrict_config_dir() {
 	local config_dir="/messier/.config"
 	if [ ! -d "$config_dir" ] || [ "$(stat -c %a "$config_dir")" = "700" ]; then
@@ -162,5 +157,4 @@ if ! ischroot; then
 	restrict_config_dir
 	install_pairing_jail
 	systemctl start virgo-api.service
-	remove_wetty
 fi

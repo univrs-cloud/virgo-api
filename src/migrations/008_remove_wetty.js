@@ -1,7 +1,7 @@
+import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execa } from 'execa';
-import { Queue, QueueEvents } from 'bullmq';
 import { createLog } from '../utils/log.js';
 
 const log = createLog('migrations');
@@ -10,18 +10,15 @@ const isMainModule = path.resolve(fileURLToPath(import.meta.url)) === path.resol
 
 const APP_NAME = 'wetty';
 const APP_DATASET = `messier/apps/${APP_NAME}`;
-const UNINSTALL_TIMEOUT = 10 * 60 * 1000;
+const COMPOSE_DIR = `/messier/apps/${APP_NAME}/.docker`;
 
-const removeDataset = async () => {
-	const { exitCode, stderr } = await execa('zfs', ['destroy', '-r', APP_DATASET], { reject: false });
-	if (exitCode !== 0) {
-		log.error(`Could not remove the ${APP_DATASET} dataset:`, stderr);
-		return;
+const exists = async (target) => {
+	try {
+		await fs.access(target);
+		return true;
+	} catch (error) {
+		return false;
 	}
-
-	const sanoid = await import('../utils/sanoid.js');
-	await sanoid.removeSection(APP_DATASET);
-	log.info(`Removed the ${APP_DATASET} dataset.`);
 };
 
 const removeWetty = async () => {
@@ -32,26 +29,20 @@ const removeWetty = async () => {
 			return;
 		}
 
-		const { default: config } = await import('../../config.js');
-		const { getQueueName } = await import('../queues.js');
-		const connection = { host: config.redis.host, port: config.redis.port };
-		const queue = new Queue(getQueueName('docker'), { connection });
-		const queueEvents = new QueueEvents(getQueueName('docker'), { connection });
-		try {
-			await queueEvents.waitUntilReady();
-			const job = await queue.add('app:performAction', { config: { name: APP_NAME, action: 'uninstall' }, username: 'system' });
-			await job.waitUntilFinished(queueEvents, UNINSTALL_TIMEOUT);
-		} finally {
-			await queueEvents.close();
-			await queue.close();
+		if (await exists(COMPOSE_DIR)) {
+			await execa('docker', ['compose', '-p', APP_NAME, 'down', '-v'], { cwd: COMPOSE_DIR });
 		}
+		await DataService.deleteApplication(APP_NAME);
 
-		if (await DataService.getApplication(APP_NAME)) {
-			log.info(`Wetty is still installed. Keeping its dataset.`);
+		const { exitCode, stderr } = await execa('zfs', ['destroy', '-r', APP_DATASET], { reject: false });
+		if (exitCode !== 0) {
+			log.error(`Could not remove the ${APP_DATASET} dataset:`, stderr);
 			return;
 		}
 
-		await removeDataset();
+		const sanoid = await import('../utils/sanoid.js');
+		await sanoid.removeSection(APP_DATASET);
+		log.info(`Removed wetty and its dataset.`);
 	} catch (error) {
 		log.error(`Removing wetty failed:`, error);
 	}
