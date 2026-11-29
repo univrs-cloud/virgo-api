@@ -396,7 +396,7 @@ class DockerModule extends BaseModule {
 			}
 
 			const fields = this.toArray(template.env).filter((field) => {
-				return String(field?.name ?? '').toLowerCase() === 'domain' || (field?.editable === true && field.type !== 'password');
+				return field?.type !== 'password';
 			});
 			const installedEnv = await this.readAppEnv(entry.name);
 			if (!installedEnv || fields.length === 0) {
