@@ -61,6 +61,15 @@ install_pairing_jail() {
 	systemctl try-reload-or-restart fail2ban.service
 }
 
+link_package_bins() {
+	if ! command -v npm > /dev/null; then
+		return
+	fi
+
+	rm -rf "$app_dir/node_modules/.bin"
+	(cd "$app_dir" && npm rebuild --ignore-scripts --no-audit --no-fund > /dev/null)
+}
+
 configure_services() {
 	systemctl disable nvmf-autoconnect.service nvmefc-boot-connections.service # not needed, installed by nvme-cli
 	systemctl enable virgo-api.service
@@ -120,6 +129,11 @@ run_migrations() {
 	/usr/local/bin/node run.js
 }
 
+remove_wetty() {
+	cd "$app_dir/src/migrations" || return
+	/usr/local/bin/node 008_remove_wetty.js
+}
+
 restrict_config_dir() {
 	local config_dir="/messier/.config"
 	if [ ! -d "$config_dir" ] || [ "$(stat -c %a "$config_dir")" = "700" ]; then
@@ -131,6 +145,7 @@ restrict_config_dir() {
 }
 
 configure_mail
+link_package_bins
 configure_services
 install_snapshot_schedule
 
@@ -147,4 +162,5 @@ if ! ischroot; then
 	restrict_config_dir
 	install_pairing_jail
 	systemctl start virgo-api.service
+	remove_wetty
 fi

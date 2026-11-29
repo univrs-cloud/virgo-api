@@ -8,7 +8,7 @@
 	"scripts": {
 		"changelog": "bash scripts/changelog.sh",
 		"deb": "npm run changelog && node-deb --no-default-package-dependencies --no-rebuild --install-strategy copy ${DEB_ARCH:+--architecture $DEB_ARCH} -- index.js config.js cli/ cert/ src/ indexer/ systemd/",
-		"sync": "sh -c 'host=${1:?usage: npm run sync -- <host>}; paths=\"index.js config.js cli cert src indexer systemd\"; files=$({ git diff --name-only --diff-filter=d HEAD -- $paths; git ls-files --others --exclude-standard -- $paths; } | sort -u); if [ -z \"$files\" ]; then echo \"No changed files\"; exit 0; fi; printf \"%s\\n\" \"$files\"; printf \"%s\\n\" \"$files\" | rsync -rltp --files-from=- --rsync-path=\"sudo rsync\" ./ \"voyager@$host:/var/www/virgo-api/app/\" && ssh \"voyager@$host\" sudo systemctl restart virgo-api' sync",
+		"sync": "bash scripts/sync.sh",
 		"test": "node --test test/*.test.js",
 		"test:indexer": "node --test test/indexer-*.test.js"
 	},
@@ -64,6 +64,7 @@
 		"kelvin-to-celsius": "^1.1.0",
 		"linux-sys-user": "^2.0.2",
 		"node-datachannel": "^0.33.6",
+		"node-pty": "^1.1.0",
 		"path": "^0.12.7",
 		"plist": "^5.1.2",
 		"pretty-bytes": "^7.2.0",
@@ -92,6 +93,7 @@
 		"sqlite3@6.0.1": true,
 		"cpu-features": false,
 		"msgpackr-extract": false,
+		"node-pty@1.1.0": true,
 		"protobufjs": false,
 		"ssh2": false
 	}
