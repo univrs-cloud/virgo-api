@@ -104,8 +104,10 @@ const install = async (job, module, template, name, title) => {
 	}
 	
 	const stack = await response.text();
+	const isPihole = (template.name.toLowerCase() === 'pihole');
+	const virtualIp = (isPihole ? (await DataService.getConfiguration()).virtualIp?.address : null);
 	const env = Object.entries(config?.env || {})
-		.filter(([key]) => { return key.toLowerCase() !== 'app_dir'; })
+		.filter(([key]) => { return key.toLowerCase() !== 'app_dir' && !(isPihole && key.toLowerCase() === 'ingress_ip'); })
 		.map(([key, value]) => {
 			if (!ENV_KEY_PATTERN.test(key)) {
 				throw new Error(`Invalid environment variable name: ${key}`);
@@ -122,6 +124,7 @@ const install = async (job, module, template, name, title) => {
 			return envLine(key, value);
 		})
 		.concat(envLine('APP_DIR', appDir))
+		.concat(isPihole ? [envLine('INGRESS_IP', virtualIp)] : [])
 		.join('\n');
 	const composeProjectDir = path.join(module.appsDir, name, module.composeDir);
 	await module.updateJobProgress(job, `Making ${title} project directory...`);
