@@ -34,6 +34,11 @@ const removeWetty = async () => {
 		}
 		await DataService.deleteApplication(APP_NAME);
 
+		const prune = await execa('docker', ['image', 'prune', '--all', '--force'], { reject: false });
+		if (prune.exitCode !== 0) {
+			log.error(`Could not remove the unused images:`, prune.stderr);
+		}
+
 		const { exitCode, stderr } = await execa('zfs', ['destroy', '-r', APP_DATASET], { reject: false });
 		if (exitCode !== 0) {
 			log.error(`Could not remove the ${APP_DATASET} dataset:`, stderr);
