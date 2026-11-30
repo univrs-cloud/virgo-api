@@ -218,7 +218,7 @@ const announceCluster = async () => {
 
 	const { stdout } = await execa('testparm', ['-s', '-l']);
 	const samba = ini.parse(stdout);
-	const backupDisks = Object.keys(samba).filter((share) => { return String(samba[share]['fruit:time machine'] || '').toLowerCase() === 'yes'; });
+	const backupDisks = Object.keys(samba).filter((share) => { return String(samba[share]['fruit:time machine'] || '').toLowerCase() === 'yes' && String(samba[share].available || '').toLowerCase() !== 'no'; });
 	const model = (samba.global?.['fruit:model'] || 'MacSamba');
 
 	await writeFile(HOSTS_FILE, `${virtualIp.address} ${name}.local\n`);

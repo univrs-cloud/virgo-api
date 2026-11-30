@@ -230,7 +230,8 @@ class ShareModule extends BaseModule {
 						savedbycompression: 0
 					},
 					isPrivate: (value['guest ok']?.toLowerCase() !== 'yes'),
-					isBackupDisk: (value['fruit:time machine'] === 'yes')
+					isBackupDisk: (value['fruit:time machine'] === 'yes'),
+					isEnabled: (value['available']?.toLowerCase() !== 'no')
 				};
 				try {
 					const dataset = datasetByMountpoint.get(value['path']);
