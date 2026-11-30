@@ -8,7 +8,7 @@ import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js
 import DataService from '../../database/data_service.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { createLog } from '../../utils/log.js';
-import { formatPortConflicts, getPortConflicts } from './port_conflicts.js';
+import { formatPortConflicts, getPortConflicts } from '../../utils/port_conflicts.js';
 
 const log = createLog('docker:perform_action');
 

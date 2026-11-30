@@ -14,7 +14,7 @@ import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js
 import * as sanoid from '../../utils/sanoid.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
 import { createLog } from '../../utils/log.js';
-import { getActivePorts } from './port_conflicts.js';
+import { getActivePorts } from '../../utils/port_conflicts.js';
 
 const log = createLog('docker:custom');
 

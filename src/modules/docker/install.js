@@ -12,7 +12,7 @@ import DataService from '../../database/data_service.js';
 import { isCoreApp } from '../../utils/core_apps.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { createLog } from '../../utils/log.js';
-import { formatPortConflicts, getPortConflicts } from './port_conflicts.js';
+import { formatPortConflicts, getPortConflicts } from '../../utils/port_conflicts.js';
 
 const log = createLog('docker:install');
 
