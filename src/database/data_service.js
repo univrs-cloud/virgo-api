@@ -310,7 +310,8 @@ class DataService {
 				await traefikConfig.write(traefik.subdomain, {
 					subdomain: traefik.subdomain,
 					backendUrl: traefik.backendUrl,
-					isAuthRequired: traefik.isAuthRequired ?? true
+					isAuthRequired: traefik.isAuthRequired ?? true,
+					isEnabled: existingConfig?.isEnabled ?? true
 				});
 			}
 			

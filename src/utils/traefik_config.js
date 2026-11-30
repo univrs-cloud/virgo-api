@@ -8,6 +8,7 @@ const log = createLog('traefik_config');
 const TRAEFIK_CONFIG_PATH = '/messier/apps/traefik/config';
 const TRAEFIK_ENV_PATH = '/messier/apps/traefik/.docker/.env';
 const IGNORED_FILES = ['traefik.yml', 'local-service.yml'];
+const DISABLED_EXTENSION = '.disabled';
 
 /**
  * Reads the DOMAIN value from the Traefik .env file
@@ -72,7 +73,8 @@ const readAll = async () => {
 		const files = fs.readdirSync(TRAEFIK_CONFIG_PATH);
 		
 		for (const file of files) {
-			if (!file.endsWith('.yml') || IGNORED_FILES.includes(file)) {
+			const isEnabled = file.endsWith('.yml');
+			if ((!isEnabled && !file.endsWith(`.yml${DISABLED_EXTENSION}`)) || IGNORED_FILES.includes(file)) {
 				continue;
 			}
 			
@@ -83,8 +85,9 @@ const readAll = async () => {
 				const parsed = parse(content);
 				if (parsed) {
 					configs.push({
-						name: file.replace('.yml', ''),
+						name: file.replace(/\.yml(\.disabled)?$/, ''),
 						configFile: file,
+						isEnabled,
 						...parsed
 					});
 				}
@@ -237,14 +240,17 @@ const generate = (name, options) => {
 const write = async (name, options) => {
 	try {
 		const yamlContent = generate(name, options);
-		const filePath = path.join(TRAEFIK_CONFIG_PATH, `${name}.yml`);
+		const enabledPath = path.join(TRAEFIK_CONFIG_PATH, `${name}.yml`);
+		const disabledPath = `${enabledPath}${DISABLED_EXTENSION}`;
+		const isEnabled = (options.isEnabled !== false);
 		
 		// Ensure directory exists
 		if (!fs.existsSync(TRAEFIK_CONFIG_PATH)) {
 			fs.mkdirSync(TRAEFIK_CONFIG_PATH, { recursive: true });
 		}
 		
-		fs.writeFileSync(filePath, yamlContent, 'utf8');
+		fs.writeFileSync((isEnabled ? enabledPath : disabledPath), yamlContent, 'utf8');
+		fs.rmSync((isEnabled ? disabledPath : enabledPath), { force: true });
 		return true;
 	} catch (error) {
 		log.error(`Error writing Traefik config ${name}:`, error.message);
@@ -259,15 +265,27 @@ const write = async (name, options) => {
  */
 const remove = async (name) => {
 	try {
-		const filePath = path.join(TRAEFIK_CONFIG_PATH, `${name}.yml`);
-		
-		if (fs.existsSync(filePath)) {
-			fs.unlinkSync(filePath);
-			return true;
-		}
-		return false;
+		const filePaths = [path.join(TRAEFIK_CONFIG_PATH, `${name}.yml`), path.join(TRAEFIK_CONFIG_PATH, `${name}.yml${DISABLED_EXTENSION}`)];
+		const existingPaths = filePaths.filter((filePath) => { return fs.existsSync(filePath); });
+		existingPaths.forEach((filePath) => { fs.unlinkSync(filePath); });
+		return (existingPaths.length > 0);
 	} catch (error) {
 		log.error(`Error deleting Traefik config ${name}:`, error.message);
+		return false;
+	}
+};
+
+const setEnabled = async (name, isEnabled) => {
+	try {
+		const enabledPath = path.join(TRAEFIK_CONFIG_PATH, `${name}.yml`);
+		const disabledPath = `${enabledPath}${DISABLED_EXTENSION}`;
+		const [fromPath, toPath] = (isEnabled ? [disabledPath, enabledPath] : [enabledPath, disabledPath]);
+		if (fs.existsSync(fromPath)) {
+			fs.renameSync(fromPath, toPath);
+		}
+		return fs.existsSync(toPath);
+	} catch (error) {
+		log.error(`Could not ${(isEnabled ? 'enable' : 'disable')} Traefik config ${name}:`, error);
 		return false;
 	}
 };
@@ -289,6 +307,7 @@ const enrichShortcuts = async (shortcuts) => {
 				subdomain: matchedConfig.subdomain,
 				backendUrl: matchedConfig.backendUrl,
 				isAuthRequired: matchedConfig.isAuthRequired,
+				isEnabled: matchedConfig.isEnabled,
 				configFile: matchedConfig.configFile
 			} : null
 		};
@@ -303,5 +322,6 @@ export {
 	match,
 	write,
 	remove,
+	setEnabled,
 	enrichShortcuts
 };
