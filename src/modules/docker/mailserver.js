@@ -14,6 +14,7 @@ const DKIM_KEY_SUFFIXES = ['.private', '.public.txt', DKIM_RECORD_SUFFIX];
 const DOMAIN_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const LOCAL_PART_PATTERN = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
 const QUOTA_UNITS = { b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3, t: 1024 ** 4 };
+const BANS_REFRESH_INTERVAL_MS = 60 * 1000;
 let pendingLoad = null;
 
 const configDir = (module) => {
@@ -491,6 +492,16 @@ const unbanIp = async (job, module) => {
 	});
 };
 
+const refreshBans = async (module) => {
+	const container = findMailContainer(module);
+	if (!module.getState('mailserver') || !container) {
+		return;
+	}
+
+	module.mergeState('mailserver', { bans: await readBans(container) });
+	module.emitState('mailserver');
+};
+
 const loadWhenRunning = async (module) => {
 	if (module.getState('mailserver') || !findMailContainer(module)) {
 		return;
@@ -545,5 +556,8 @@ export default {
 		'app:mailserver:alias:remove': removeAlias,
 		'app:mailserver:ban:add': banIp,
 		'app:mailserver:ban:remove': unbanIp
-	}
+	},
+	pollers: [
+		{ run: refreshBans, interval: BANS_REFRESH_INTERVAL_MS, audience: 'admin' }
+	]
 };
