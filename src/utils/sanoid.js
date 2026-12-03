@@ -230,7 +230,7 @@ const scheduleScript = ({ days, from, to }, keep) => {
 		words.push(`hours=${hourRuns(hours).map(([start, end]) => { return (start === end ? `${start}` : `${start}-${end}`); }).join(',')}`);
 	}
 	if (!words.length) {
-		return '';
+		return SCHEDULE_SCRIPT;
 	}
 
 	for (const kind of RETENTION_KEYS) {
@@ -441,6 +441,20 @@ const deleteRule = (name) => {
 	});
 };
 
+const ensureScheduleScripts = () => {
+	return serialize(async () => {
+		const sections = await read();
+		const next = sections.map((section) => {
+			if (!isTemplate(section) || isReserved(section.name.slice(TEMPLATE_PREFIX.length)) || section.values.pre_snapshot_script) {
+				return section;
+			}
+
+			return { name: section.name, values: { ...section.values, pre_snapshot_script: SCHEDULE_SCRIPT, no_inconsistent_snapshot: 'yes' } };
+		});
+		await writeIfChanged(sections, next);
+	});
+};
+
 const getPolicies = async (datasets) => {
 	const policies = {};
 	try {
@@ -538,4 +552,4 @@ const removeSection = (dataset) => {
 	});
 };
 
-export { MODES, getPolicies, getRules, saveRule, deleteRule, setMode, setRule, setValues, removeSection };
+export { MODES, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, setMode, setRule, setValues, removeSection };

@@ -17,6 +17,8 @@ TOKEN_PATTERN = re.compile(r'^1-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+$')
 TOKEN_LINE_PATTERN = re.compile(r'^\s*(toname|toguid) = (\S+)$')
 TOKEN_CHECK_TIMEOUT = 60
 NODE_APPS = ('authelia', 'traefik')
+SCOPE_PROPERTY = 'univrs:scope'
+NODE_SCOPE = 'node'
 CHECKABLE_COMMANDS = ('mbuffer', 'lzop')
 SEND_FLAGS = 'cLewhpnvP'
 SEND_VALUE_FLAGS = 'iIt'
@@ -31,12 +33,20 @@ class Refused(Exception):
 	pass
 
 
+def is_node_app(name):
+	result = subprocess.run(['zfs', 'get', '-H', '-o', 'value', SCOPE_PROPERTY, name], capture_output=True, text=True, env=ENVIRONMENT, timeout=TOKEN_CHECK_TIMEOUT)
+	return result.stdout.strip().lower() == NODE_SCOPE
+
+
 def is_dataset(name):
 	match = DATASET_PATTERN.match(name)
 	if not match:
 		return False
 
-	return not (match.group(1) == 'apps' and match.group(2).lower() in NODE_APPS)
+	if match.group(1) != 'apps':
+		return True
+
+	return match.group(2).lower() not in NODE_APPS and not is_node_app(f'{POOL_NAME}/apps/{match.group(2)}')
 
 
 def is_snapshot(name, separators='@'):

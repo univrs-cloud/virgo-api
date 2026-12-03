@@ -43,7 +43,9 @@ const deleteRule = async (job, module) => {
 };
 
 const register = (module) => {
-	loadRules(module);
+	sanoid.ensureScheduleScripts()
+		.catch((error) => { log.error('Could not add the snapshot check to every rule:', error); })
+		.finally(() => { loadRules(module); });
 	module.eventEmitter
 		.on('configured:updated', () => {
 			loadRules(module);

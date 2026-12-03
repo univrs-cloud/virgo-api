@@ -1,5 +1,32 @@
 #!/bin/bash
 
+virtual_ip_file=/etc/default/virgo-virtual-ip
+
+is_replicated_dataset() {
+	case "$SANOID_TARGET" in
+		messier/folders/*|messier/time_capsule/*)
+			return 0
+			;;
+		messier/apps/*)
+			[ "$(zfs get -H -o value univrs:scope "$SANOID_TARGET" 2>/dev/null)" != "node" ]
+			return
+			;;
+	esac
+	return 1
+}
+
+holds_virtual_ip() {
+	[ -f "$virtual_ip_file" ] || return 0
+	local address
+	address=$(sed -n 's/^VIRTUAL_IP_ADDR=//p' "$virtual_ip_file")
+	[ -n "$address" ] || return 0
+	ip -4 -o addr show | grep -Fq "inet $address/"
+}
+
+if is_replicated_dataset && ! holds_virtual_ip; then
+	exit 1
+fi
+
 days=(monday tuesday wednesday thursday friday saturday sunday)
 today=${days[$(($(date +%u) - 1))]}
 hour=$((10#$(date +%H)))
