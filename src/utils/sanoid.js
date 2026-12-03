@@ -441,6 +441,75 @@ const deleteRule = (name) => {
 	});
 };
 
+const RECEIVED_VALUE_PATTERNS = {
+	frequently: /^\d{1,4}$/,
+	hourly: /^\d{1,4}$/,
+	daily: /^\d{1,4}$/,
+	weekly: /^\d{1,4}$/,
+	monthly: /^\d{1,4}$/,
+	yearly: /^\d{1,4}$/,
+	autosnap: /^(yes|no)$/,
+	autoprune: /^(yes|no)$/,
+	no_inconsistent_snapshot: /^(yes|no)$/
+};
+const SCHEDULE_WORD_PATTERN = /^(days|hours|keep\.[a-z]+)=[a-z0-9,-]+$/;
+
+const isValidReceivedRule = (rule) => {
+	const name = String(rule?.name ?? '');
+	if (!RULE_NAME_PATTERN.test(name) || isReserved(name) || typeof rule.values !== 'object' || rule.values === null) {
+		return false;
+	}
+
+	return Object.entries(rule.values).every(([key, value]) => {
+		if (typeof value !== 'string') {
+			return false;
+		}
+
+		if (key === 'pre_snapshot_script') {
+			const [script, ...words] = value.split(' ');
+			return value === '' || (script === SCHEDULE_SCRIPT && words.every((word) => { return SCHEDULE_WORD_PATTERN.test(word); }));
+		}
+
+		return Boolean(RECEIVED_VALUE_PATTERNS[key]?.test(value));
+	});
+};
+
+const exportRules = async () => {
+	await queue;
+	const sections = await read();
+	return sections
+		.filter((section) => { return isTemplate(section) && !isReserved(section.name.slice(TEMPLATE_PREFIX.length)); })
+		.map((section) => { return { name: section.name.slice(TEMPLATE_PREFIX.length), values: { ...section.values } }; });
+};
+
+const importRules = (rules) => {
+	return serialize(async () => {
+		if (!Array.isArray(rules) || !rules.every(isValidReceivedRule)) {
+			throw new Error('The snapshot rules received are not valid.');
+		}
+
+		const sections = await read();
+		const received = new Map(rules.map((rule) => { return [rule.name.toLowerCase(), rule]; }));
+		const next = sections.filter((section) => {
+			if (!isTemplate(section)) {
+				return true;
+			}
+
+			const name = section.name.slice(TEMPLATE_PREFIX.length);
+			return isReserved(name) || received.has(name.toLowerCase()) || usageOf(sections, name).isUsed;
+		}).map((section) => {
+			const rule = (isTemplate(section) ? received.get(section.name.slice(TEMPLATE_PREFIX.length).toLowerCase()) : null);
+			return (rule ? { name: `${TEMPLATE_PREFIX}${rule.name}`, values: { ...rule.values } } : section);
+		});
+		for (const rule of rules) {
+			if (!findSection(next, `${TEMPLATE_PREFIX}${rule.name}`)) {
+				next.push({ name: `${TEMPLATE_PREFIX}${rule.name}`, values: { ...rule.values } });
+			}
+		}
+		await writeIfChanged(sections, next);
+	});
+};
+
 const ensureScheduleScripts = () => {
 	return serialize(async () => {
 		const sections = await read();
@@ -552,4 +621,4 @@ const removeSection = (dataset) => {
 	});
 };
 
-export { MODES, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, setMode, setRule, setValues, removeSection };
+export { MODES, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setValues, removeSection };

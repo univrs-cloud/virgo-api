@@ -1,7 +1,21 @@
+import { execa } from 'execa';
+import DataService from '../../database/data_service.js';
+import * as discovery from './discovery.js';
 import * as sanoid from '../../utils/sanoid.js';
+import { holdsAddress } from '../../utils/network.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:snapshot_rules');
+
+const REPLICATED_PARENTS = ['messier/apps', 'messier/folders', 'messier/time_capsule'];
+const SCOPE_PROPERTY = 'univrs:scope';
+const NODE_SCOPE = 'node';
+const SYNC_INTERVAL_MS = 5 * 60 * 1000;
+const MODES = ['enabled', 'paused', 'disabled'];
+
+let hostModule = null;
+let syncing = false;
+let syncAgain = false;
 
 const loadRules = async (module) => {
 	try {
@@ -42,22 +56,127 @@ const deleteRule = async (job, module) => {
 	return `Snapshot rule ${name} deleted.`;
 };
 
+const holdsVirtualIp = async () => {
+	const { virtualIp } = await DataService.getConfiguration();
+	return Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
+};
+
+const listReplicatedDatasets = async () => {
+	const { exitCode, stdout } = await execa('zfs', ['list', '-H', '-d', '1', '-o', `name,${SCOPE_PROPERTY}`, ...REPLICATED_PARENTS], { reject: false });
+	if (exitCode !== 0) {
+		return [];
+	}
+
+	return stdout.split('\n').map((line) => { return line.split('\t'); }).filter(([name, scope]) => {
+		return REPLICATED_PARENTS.some((parent) => { return name.startsWith(`${parent}/`) && !name.slice(parent.length + 1).includes('/'); }) && String(scope).toLowerCase() !== NODE_SCOPE;
+	}).map(([name]) => { return name; });
+};
+
+const readPolicies = async () => {
+	const datasets = await listReplicatedDatasets();
+	const policies = await sanoid.getPolicies(datasets);
+	return datasets.filter((dataset) => { return policies[dataset]; }).map((dataset) => {
+		return { dataset, mode: policies[dataset].mode, rule: policies[dataset].rule };
+	});
+};
+
+const sync = async () => {
+	if (syncing) {
+		syncAgain = true;
+		return;
+	}
+
+	syncing = true;
+	try {
+		do {
+			syncAgain = false;
+			const { peers } = await DataService.getConfiguration();
+			if (!(peers || []).length || !await holdsVirtualIp()) {
+				continue;
+			}
+
+			const payload = { rules: await sanoid.exportRules(), policies: await readPolicies() };
+			await hostModule.getPlugin('peer').broadcast('snapshotRules:sync', payload);
+		} while (syncAgain);
+	} catch (error) {
+		log.warn('Could not send the snapshot rules:', error);
+	} finally {
+		syncing = false;
+	}
+};
+
+const applyPolicies = async (policies) => {
+	const replicated = await listReplicatedDatasets();
+	for (const policy of policies) {
+		if (!replicated.includes(policy?.dataset) || !MODES.includes(policy.mode)) {
+			continue;
+		}
+
+		try {
+			await sanoid.setMode(policy.dataset, policy.mode);
+			if (policy.mode !== 'disabled' && policy.rule) {
+				await sanoid.setRule(policy.dataset, policy.rule);
+			}
+		} catch (error) {
+			log.warn(`Could not apply the snapshot rule of ${policy.dataset}:`, error);
+		}
+	}
+};
+
+const receive = async (peer, payload) => {
+	if (await holdsVirtualIp()) {
+		return { status: 'failed', message: 'This node holds the virtual IP and keeps its own snapshot rules.' };
+	}
+
+	const sender = discovery.discover().find((node) => { return node.id === peer.id; });
+	if (!sender?.holdsVirtualIp) {
+		return { status: 'failed', message: 'Snapshot rules are only taken from the node holding the virtual IP.' };
+	}
+
+	try {
+		await sanoid.importRules(payload?.rules);
+		await applyPolicies(Array.isArray(payload?.policies) ? payload.policies : []);
+	} catch (error) {
+		log.warn(`Could not take the snapshot rules from ${peer.name || peer.address}:`, error);
+		return { status: 'failed', message: 'The snapshot rules could not be applied.' };
+	}
+
+	await loadRules(hostModule);
+	return { status: 'ok' };
+};
+
 const register = (module) => {
+	hostModule = module;
 	sanoid.ensureScheduleScripts()
 		.catch((error) => { log.error('Could not add the snapshot check to every rule:', error); })
-		.finally(() => { loadRules(module); });
+		.finally(() => {
+			loadRules(module);
+			sync();
+		});
 	module.eventEmitter
 		.on('configured:updated', () => {
 			loadRules(module);
+			sync();
 		})
 		.on('shares:updated', () => {
 			loadRules(module);
+			sync();
+		})
+		.on('host:peers:updated', () => {
+			sync();
+		})
+		.on('host:network:virtualIp:updated', () => {
+			sync();
 		});
+	setInterval(() => {
+		sync();
+	}, SYNC_INTERVAL_MS);
 };
 
 export default {
 	name: 'snapshot_rules',
 	register,
+	receive,
 	commands: {
 		'host:snapshotRules:create': { job: 'host:snapshotRules:create' },
 		'host:snapshotRules:update': { job: 'host:snapshotRules:update' },

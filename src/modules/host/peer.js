@@ -36,7 +36,7 @@ const PIHOLE_DNSMASQ_PATH = '/messier/apps/pihole/dnsmasq.d';
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
 const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify'];
-const ROUTINE_EVENTS = ['peer:list'];
+const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync'];
 const SSH_PORT = 22;
 const REACH_TIMEOUT_MS = 5000;
 const EXTERNAL_REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -831,6 +831,10 @@ const attachNamespace = () => {
 			log.info(`${connection.identity.peer.name || connection.identity.peer.address} sent its backup keys.`);
 			const identity = await hostModule?.getPlugin('replication')?.exchange(connection.identity.peer.id, payload);
 			respond(identity ? { status: 'ok', ...identity, clock: await loadClock() } : { status: 'failed', message: 'Could not prepare replication.' });
+		});
+		handle('snapshotRules:sync', async (payload, respond) => {
+			const answer = (await hostModule?.getPlugin('snapshot_rules')?.receive(connection.identity.peer, payload)) || { status: 'failed', message: 'Could not take the snapshot rules.' };
+			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('virtualIp:configure', async (payload, respond) => {
 			// Whether this is allowed is decided where the address lives, not here: a node holding it
