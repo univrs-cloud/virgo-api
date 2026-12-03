@@ -1,0 +1,257 @@
+#!/usr/bin/python3
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import syslog
+
+POOL_NAME = 'messier'
+ENVIRONMENT = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C'}
+DATASET_PATTERN = re.compile(r'^messier/(apps|folders|time_capsule)/([A-Za-z0-9_.:-]+)(/[A-Za-z0-9_.:-]+)*$')
+NAME_PATTERN = re.compile(r'^[A-Za-z0-9_.:-]+$')
+PROPERTY_PATTERN = re.compile(r'^[a-z0-9_.:,-]+$')
+SIZE_PATTERN = re.compile(r'^[0-9]+[kMG]?$')
+TOKEN_PATTERN = re.compile(r'^1-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+$')
+TOKEN_LINE_PATTERN = re.compile(r'^\s*(toname|toguid) = (\S+)$')
+TOKEN_CHECK_TIMEOUT = 60
+NODE_APPS = ('authelia', 'traefik')
+CHECKABLE_COMMANDS = ('mbuffer', 'lzop')
+SEND_FLAGS = 'cLewhpnvP'
+SEND_VALUE_FLAGS = 'iIt'
+RESUME_FLAGS = 'envP'
+GET_FLAGS = 'Hp'
+GET_VALUE_FLAGS = 'dtso'
+LIST_FLAGS = 'Hrp'
+LIST_VALUE_FLAGS = 'dotsS'
+
+
+class Refused(Exception):
+	pass
+
+
+def is_dataset(name):
+	match = DATASET_PATTERN.match(name)
+	if not match:
+		return False
+
+	return not (match.group(1) == 'apps' and match.group(2).lower() in NODE_APPS)
+
+
+def is_snapshot(name, separators='@'):
+	for separator in separators:
+		dataset, found, point = name.partition(separator)
+		if found:
+			return is_dataset(dataset) and bool(NAME_PATTERN.match(point))
+
+	return False
+
+
+def parse_options(arguments, flags, value_flags):
+	options = []
+	operands = []
+	index = 0
+	while index < len(arguments):
+		argument = arguments[index]
+		if argument.startswith('-') and len(argument) > 1:
+			letters = argument[1:]
+			for position, letter in enumerate(letters):
+				if letter in value_flags:
+					value = letters[position + 1:]
+					if not value:
+						index += 1
+						if index >= len(arguments):
+							raise Refused(f'-{letter} needs a value')
+
+						value = arguments[index]
+					options.append((letter, value))
+					break
+
+				if letter not in flags:
+					raise Refused(f'-{letter} is not allowed')
+
+				options.append((letter, None))
+		else:
+			operands.append(argument)
+		index += 1
+	return options, operands
+
+
+def read_token(token):
+	result = subprocess.run(['zfs', 'send', '-nv', '-t', token], capture_output=True, text=True, env=ENVIRONMENT, timeout=TOKEN_CHECK_TIMEOUT)
+	if result.returncode != 0:
+		raise Refused('the resume token cannot be used')
+
+	fields = {}
+	for line in result.stdout.splitlines():
+		match = TOKEN_LINE_PATTERN.match(line)
+		if match:
+			fields[match.group(1)] = match.group(2)
+	return fields.get('toname'), fields.get('toguid')
+
+
+def check_resume(options, operands):
+	if operands or any(letter not in RESUME_FLAGS + 't' for letter, value in options):
+		raise Refused('a resumed send takes only -P, -e, -n and -v')
+
+	tokens = [value for letter, value in options if letter == 't']
+	if len(tokens) != 1 or not TOKEN_PATTERN.match(tokens[0]):
+		raise Refused('the resume token is not valid')
+
+	name, guid = read_token(tokens[0])
+	if not name or not guid or not is_snapshot(name):
+		raise Refused('the resume token is not for an app, folder or backup disk')
+
+	result = subprocess.run(['zfs', 'get', '-Hp', '-o', 'value', 'guid', name], capture_output=True, text=True, env=ENVIRONMENT, timeout=TOKEN_CHECK_TIMEOUT)
+	if result.returncode != 0 or not result.stdout.strip().isdigit() or int(result.stdout.strip()) != int(guid, 16):
+		raise Refused(f'the resume token does not match {name}')
+
+
+def check_send(arguments):
+	options, operands = parse_options(arguments, SEND_FLAGS, SEND_VALUE_FLAGS)
+	if any(letter == 't' for letter, value in options):
+		check_resume(options, operands)
+		return
+
+	for letter, value in options:
+		if letter in SEND_VALUE_FLAGS and not is_snapshot(value, '@#'):
+			raise Refused(f'cannot send from {value}')
+
+	if not operands or not all(is_snapshot(operand) for operand in operands):
+		raise Refused('only snapshots of apps, folders and backup disks can be sent')
+
+
+def check_get(arguments):
+	options, operands = parse_options(arguments, GET_FLAGS, GET_VALUE_FLAGS)
+	if len(operands) < 2 or not PROPERTY_PATTERN.match(operands[0]):
+		raise Refused('zfs get needs a property and a dataset')
+
+	if not all(is_dataset(operand) or is_snapshot(operand) for operand in operands[1:]):
+		raise Refused('only apps, folders and backup disks can be read')
+
+
+def check_list(arguments):
+	options, operands = parse_options(arguments, LIST_FLAGS, LIST_VALUE_FLAGS)
+	if not operands or not all(is_dataset(operand) for operand in operands):
+		raise Refused('only apps, folders and backup disks can be listed')
+
+
+def check_hold(arguments):
+	if len(arguments) != 2 or not NAME_PATTERN.match(arguments[0]) or not is_snapshot(arguments[1]):
+		raise Refused('a hold needs a tag and a snapshot')
+
+
+def check_zfs(arguments, is_piped):
+	if not arguments:
+		raise Refused('zfs needs a subcommand')
+
+	subcommand, rest = arguments[0], arguments[1:]
+	if subcommand == 'send':
+		check_send(rest)
+		return
+
+	if is_piped:
+		raise Refused(f'zfs {subcommand} cannot be piped')
+
+	checks = {'get': check_get, 'list': check_list, 'hold': check_hold, 'release': check_hold}
+	if subcommand not in checks:
+		raise Refused(f'zfs {subcommand} is not allowed')
+
+	checks[subcommand](rest)
+
+
+def check_stage(arguments):
+	if arguments == ['lzop']:
+		return
+
+	if len(arguments) == 6 and arguments[:5] == ['mbuffer', '-q', '-s', '128k', '-m'] and SIZE_PATTERN.match(arguments[5]):
+		return
+
+	raise Refused(f'{shlex.join(arguments)} is not allowed in a pipeline')
+
+
+def split_request(request):
+	lexer = shlex.shlex(request, posix=True, punctuation_chars='|')
+	lexer.whitespace_split = True
+	pipeline = [[]]
+	for token in lexer:
+		if token == '|':
+			pipeline.append([])
+		elif set(token) == {'|'}:
+			raise Refused('only single pipes are allowed')
+		else:
+			pipeline[-1].append(token)
+	if any(not command for command in pipeline):
+		raise Refused('empty command')
+
+	return pipeline
+
+
+def answer_builtin(command):
+	if command in (['exit'], ['true'], ['echo', '-n']):
+		return 0
+
+	if len(command) == 3 and command[:2] == ['command', '-v'] and command[2] in CHECKABLE_COMMANDS:
+		path = shutil.which(command[2], path=ENVIRONMENT['PATH'])
+		if path:
+			print(path)
+			return 0
+
+		return 1
+
+	return None
+
+
+def check_pipeline(pipeline):
+	first = pipeline[0]
+	if first == ['zpool', 'get', '-o', 'value', '-H', 'feature@extensible_dataset', POOL_NAME] and len(pipeline) == 1:
+		return
+
+	if first[0] != 'zfs':
+		raise Refused(f'{first[0]} is not allowed')
+
+	check_zfs(first[1:], len(pipeline) > 1)
+	for stage in pipeline[1:]:
+		check_stage(stage)
+
+
+def run(pipeline):
+	processes = []
+	previous = None
+	for index, command in enumerate(pipeline):
+		executable = shutil.which(command[0], path=ENVIRONMENT['PATH'])
+		if not executable:
+			raise Refused(f'{command[0]} is not installed')
+
+		is_last = (index == len(pipeline) - 1)
+		process = subprocess.Popen([executable, *command[1:]], stdin=(previous.stdout if previous else None), stdout=(None if is_last else subprocess.PIPE), env=ENVIRONMENT)
+		if previous:
+			previous.stdout.close()
+		processes.append(process)
+		previous = process
+	codes = [process.wait() for process in processes]
+	return next((code for code in reversed(codes) if code != 0), 0)
+
+
+def main():
+	peer = (sys.argv[1] if len(sys.argv) > 1 else 'an unknown node')
+	request = os.environ.get('SSH_ORIGINAL_COMMAND', '')
+	syslog.openlog('virgo-replication-shell')
+	try:
+		pipeline = split_request(request)
+		if len(pipeline) == 1:
+			code = answer_builtin(pipeline[0])
+			if code is not None:
+				return code
+
+		check_pipeline(pipeline)
+		return run(pipeline)
+	except (Refused, ValueError, subprocess.TimeoutExpired) as error:
+		syslog.syslog(syslog.LOG_WARNING, f'Refused {request!r} from {peer}: {error}.')
+		print(f'Refused: {error}.', file=sys.stderr)
+		return 126
+
+
+if __name__ == '__main__':
+	sys.exit(main())

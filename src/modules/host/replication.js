@@ -15,6 +15,7 @@ const CLIENT_PATH = '/etc/virgo-replication';
 const PRIVATE_KEY_PATH = path.join(CLIENT_PATH, 'id_ed25519');
 const PUBLIC_KEY_PATH = `${PRIVATE_KEY_PATH}.pub`;
 const KNOWN_HOSTS_PATH = path.join(CLIENT_PATH, 'known_hosts');
+const SHELL_COMMAND_PATH = '/usr/local/bin/virgo-replication-shell';
 const SSH_CONFIG_PATH = path.join(CLIENT_PATH, 'ssh_config');
 const HOST_KEY_PATH = '/etc/ssh/ssh_host_ed25519_key.pub';
 const POOL_PERMISSIONS = 'send,hold,release';
@@ -171,7 +172,7 @@ const writeAccess = async () => {
 	const recipients = entries.filter(({ peer }) => { return peer.role !== 'source'; });
 	const sources = entries.filter(({ peer }) => { return peer.role !== 'recipient'; });
 	const authorizedKeys = recipients.map(({ peer, identity }) => {
-		return `restrict,from="${peer.address}" ${identity.publicKey} ${USER_NAME}@${peer.id}\n`;
+		return `command="${SHELL_COMMAND_PATH} ${peer.id}",restrict,from="${peer.address}" ${identity.publicKey} ${USER_NAME}@${peer.id}\n`;
 	}).join('');
 	const knownHosts = sources.map(({ peer, identity }) => {
 		return `${peer.id} ${identity.hostKey}\n`;
