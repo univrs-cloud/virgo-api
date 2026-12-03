@@ -17,7 +17,7 @@ const PUBLIC_KEY_PATH = `${PRIVATE_KEY_PATH}.pub`;
 const KNOWN_HOSTS_PATH = path.join(CLIENT_PATH, 'known_hosts');
 const SSH_CONFIG_PATH = path.join(CLIENT_PATH, 'ssh_config');
 const HOST_KEY_PATH = '/etc/ssh/ssh_host_ed25519_key.pub';
-const POOL_PERMISSIONS = 'send,hold';
+const POOL_PERMISSIONS = 'send,hold,release';
 const KEY_PATTERN = /^ssh-ed25519 [A-Za-z0-9+/]+={0,3}$/;
 const ADDRESS_PATTERN = /^[0-9a-f.:]+$/i;
 const SSH_TIMEOUT_SECONDS = 10;
