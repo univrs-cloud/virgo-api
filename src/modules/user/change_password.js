@@ -40,6 +40,7 @@ const changePassword = async (job, module) => {
 	await module.setSambaUserPassword(config.username, config.password);
 	await module.updateJobProgress(job, `Changing Authelia user password for ${config.username}...`);
 	await setAutheliaUserPassword();
+	module.eventEmitter.emit('users:updated');
 	return `${config.username} password changed.`;
 
 	async function setAutheliaUserPassword() {

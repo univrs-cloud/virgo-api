@@ -46,6 +46,10 @@ class UserModule extends BaseModule {
 			.on('users:updated', async () => {
 				await this.#loadUsers();
 				this.#emitUsers();
+			})
+			.on('host:storage:prepared', async () => {
+				await this.#loadUsers();
+				this.#emitUsers();
 			});
 	}
 

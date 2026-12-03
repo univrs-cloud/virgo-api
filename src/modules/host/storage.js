@@ -307,7 +307,6 @@ const prepare = async (job, module) => {
 	module.eventEmitter.emit('configuration:updated');
 	module.eventEmitter.emit('configuration:location:updated');
 	module.eventEmitter.emit('configured:updated');
-	module.eventEmitter.emit('users:updated');
 	module.eventEmitter.emit('host:network:virtualIp:updated');
 	module.eventEmitter.emit('host:storage:prepared');
 	await execa('smbcontrol', ['all', 'reload-config'], { reject: false });
