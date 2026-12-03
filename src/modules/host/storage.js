@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import { execa } from 'execa';
 import * as database from '../../database/index.js';
+import * as nodeDatabase from '../../database/node.js';
 import DataService from '../../database/data_service.js';
 import { getTopology, getVdevArguments } from '../../utils/topology.js';
 import { createLog } from '../../utils/log.js';
@@ -298,6 +299,7 @@ const prepare = async (job, module) => {
 	// The service booted without a pool to keep its database on, so it takes the one just prepared.
 	await module.updateJobProgress(job, 'Opening the database...');
 	await database.open();
+	await nodeDatabase.open();
 	await DataService.initialize();
 	await module.getPlugin('virtual_ip')?.adoptEnvironmentConfiguration();
 	// Everything these modules read lives on the pool and was unreachable when they started, so they

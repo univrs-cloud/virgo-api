@@ -19,8 +19,8 @@ npm test
 
 Temporary folders under the system temp directory, removed afterwards, and SQLite databases in
 memory or in those folders. The index on the pool (`/messier/.config/index.db`) and the node's own
-database (`/messier/.config/virgo.db`) are never opened. No `zfs` command runs unless the ZFS
-backend below is selected.
+databases (`/messier/.config/virgo.db` and `/messier/.config/node.db`) are never opened. No `zfs`
+command runs unless the ZFS backend below is selected.
 
 ## Scenarios
 

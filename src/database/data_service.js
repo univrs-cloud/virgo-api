@@ -1,4 +1,5 @@
 import * as database from './index.js';
+import * as nodeDatabase from './node.js';
 import Configuration from './models/Configuration.js';
 import Session from './models/Session.js';
 import { Application, Shortcut, ItemOrder } from './models/associations.js';
@@ -19,7 +20,7 @@ const DEFAULT_CONFIGURATION = {
 
 class DataService {
 	static async initialize() {
-		if (!await database.ensureOpen()) {
+		if (!await database.ensureOpen() || !await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -39,7 +40,7 @@ class DataService {
 	}
 
 	static async getConfiguration() {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return structuredClone(DEFAULT_CONFIGURATION);
 		}
 
@@ -62,7 +63,7 @@ class DataService {
 	}
 
 	static async setConfiguration(key, value) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -80,7 +81,7 @@ class DataService {
 	}
 
 	static async deleteConfiguration(key) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -94,7 +95,7 @@ class DataService {
 	}
 
 	static async updateConfiguration(updates) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -459,7 +460,7 @@ class DataService {
 	}
 
 	static async getSessions() {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return [];
 		}
 
@@ -475,7 +476,7 @@ class DataService {
 	}
 
 	static async setSession(sessionData) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -489,7 +490,7 @@ class DataService {
 	}
 
 	static async updateSession(hash, values) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -505,7 +506,7 @@ class DataService {
 	}
 
 	static async deleteSessions(hashes) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -523,6 +524,7 @@ class DataService {
 	static async close() {
 		try {
 			await database.sequelize.close();
+			await nodeDatabase.sequelize.close();
 			log.info(`Database connection closed.`);
 		} catch (error) {
 			log.error(`Error closing database connection:`, error);

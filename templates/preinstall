@@ -48,3 +48,33 @@ if ! ischroot; then
 		echo "Opened port 2999 for the ACME hook."
 	fi
 fi
+
+split_database() {
+	local config_dir="/messier/.config"
+	local virgo_database="$config_dir/virgo.db"
+	local node_database="$config_dir/node.db"
+	if [ ! -f "$virgo_database" ] || [ -f "$node_database" ]; then
+		return
+	fi
+
+	echo "Splitting $virgo_database into virgo.db and node.db..."
+	rm -f "$virgo_database".tmp* "$node_database".tmp*
+	if ! sqlite3 "$virgo_database" "PRAGMA wal_checkpoint(TRUNCATE);" > /dev/null \
+		|| ! sqlite3 "$virgo_database" ".backup '$node_database.tmp'" \
+		|| ! sqlite3 "$virgo_database" ".backup '$virgo_database.tmp'" \
+		|| ! sqlite3 "$node_database.tmp" "DROP TABLE IF EXISTS Applications; DROP TABLE IF EXISTS Shortcuts; DROP TABLE IF EXISTS ItemOrders; VACUUM; PRAGMA journal_mode = DELETE;" > /dev/null \
+		|| ! sqlite3 "$virgo_database.tmp" "DROP TABLE IF EXISTS Configurations; DROP TABLE IF EXISTS Sessions; VACUUM; PRAGMA journal_mode = DELETE;" > /dev/null; then
+		rm -f "$virgo_database".tmp* "$node_database".tmp*
+		echo "Failed to split $virgo_database." >&2
+		exit 1
+	fi
+
+	chown --reference="$virgo_database" "$node_database.tmp" "$virgo_database.tmp"
+	chmod --reference="$virgo_database" "$node_database.tmp" "$virgo_database.tmp"
+	mv "$node_database.tmp" "$node_database"
+	mv "$virgo_database.tmp" "$virgo_database"
+	rm -f "$virgo_database-wal" "$virgo_database-shm" "$virgo_database".tmp* "$node_database".tmp*
+	echo "Split $virgo_database into virgo.db and node.db."
+}
+
+split_database

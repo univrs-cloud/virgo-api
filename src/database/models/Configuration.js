@@ -1,5 +1,5 @@
 import { DataTypes } from 'sequelize';
-import { sequelize } from '../index.js';
+import { sequelize } from '../node.js';
 
 const Configuration = sequelize.define('Configuration', {
 	id: {

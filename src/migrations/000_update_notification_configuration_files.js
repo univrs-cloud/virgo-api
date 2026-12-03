@@ -10,18 +10,15 @@ const log = createLog('migrations');
 const { updateNotificationConfigurationFiles } = smtp;
 const isMainModule = path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
 
-const DB_PATHS = ['/messier/.config/virgo.db', '/var/www/virgo-api/virgo.db'];
+const DATABASE_FILE = '/messier/.config/node.db';
 
 const databaseExists = async () => {
-	for (const dbPath of DB_PATHS) {
-		try {
-			await fs.access(dbPath);
-			return true;
-		} catch (_) {
-			// continue
-		}
+	try {
+		await fs.access(DATABASE_FILE);
+		return true;
+	} catch (error) {
+		return false;
 	}
-	return false;
 };
 
 const updateNotificationConfiguration = async () => {

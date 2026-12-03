@@ -8,7 +8,7 @@ const log = createLog('migrations');
 
 const isMainModule = path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
 
-const DATABASE_FILE = '/messier/.config/virgo.db';
+const DATABASE_FILE = '/messier/.config/node.db';
 const INDEX_DATABASE_FILE = '/messier/.config/index.db';
 const STOP_ATTEMPTS = 100;
 const STOP_INTERVAL = 100;

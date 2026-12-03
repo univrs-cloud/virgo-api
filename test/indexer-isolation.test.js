@@ -16,7 +16,7 @@ function modulesLoadedBy(specifiers) {
 test('importing the indexer does not load the node\'s own database', () => {
 	const loaded = modulesLoadedBy(['./indexer/index.js', './indexer/flush.js', './indexer/query.js', './indexer/zfs.js']);
 	const offenders = loaded.filter((file) => /node_modules\/(sequelize|sqlite3)\//.test(file));
-	assert.deepEqual(offenders, [], 'The indexer modules must be importable without opening /messier/.config/virgo.db');
+	assert.deepEqual(offenders, [], 'The indexer modules must be importable without opening /messier/.config/virgo.db or /messier/.config/node.db');
 });
 
 test('the test fixture does not load the node\'s own database', () => {

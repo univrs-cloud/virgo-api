@@ -9,7 +9,7 @@ import { execa } from 'execa';
 import pkg from '../../../package.json' with { type: 'json' };
 import config from '../../../config.js';
 import DataService from '../../database/data_service.js';
-import * as database from '../../database/index.js';
+import * as nodeDatabase from '../../database/node.js';
 import * as socket from '../../socket.js';
 import * as discovery from './discovery.js';
 import { getOwnAddress, holdsAddress } from '../../utils/network.js';
@@ -132,7 +132,7 @@ const findExternalPeer = async (nodeId) => {
 
 const loadClock = async () => {
 	if (clock === null) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return 0;
 		}
 

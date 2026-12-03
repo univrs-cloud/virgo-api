@@ -2,7 +2,7 @@ import fs from 'fs/promises';
 import { execa } from 'execa';
 import validator from 'validator';
 import DataService from '../../database/data_service.js';
-import * as database from '../../database/index.js';
+import * as nodeDatabase from '../../database/node.js';
 import { BOND_NAME, getDefaultInterfaceName, isAddressInUse, holdsAddress } from '../../utils/network.js';
 import * as discovery from './discovery.js';
 import { createLog } from '../../utils/log.js';
@@ -52,7 +52,7 @@ const removeEnvironmentFile = async () => {
 };
 
 const readConfiguration = async () => {
-	if (!await database.ensureOpen()) {
+	if (!await nodeDatabase.ensureOpen()) {
 		return await readEnvironmentFile();
 	}
 
