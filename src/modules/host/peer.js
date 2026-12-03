@@ -55,6 +55,7 @@ const pairing = new Map();
 const pairingKeys = new Map();
 const externalRequests = new Map();
 const requestTimes = new Map();
+const unreachableExternalPeers = new Set();
 
 const describeVersion = (version) => {
 	return (VERSION_PATTERN.test(String(version || '')) ? `version ${version}` : 'an older version');
@@ -1207,31 +1208,35 @@ const blockRequest = async (job, module) => {
 	return `Blocked ${request.name} (${request.address}).`;
 };
 
-const stillAdopted = async (address, nodeId, timeout = REQUEST_TIMEOUT_MS) => {
+const askStillAdopted = async (address, nodeId, timeout = REQUEST_TIMEOUT_MS) => {
 	const connection = connectToPeer(address, { mode: 'call', nodeId });
 	try {
-		const isAdopted = await new Promise((resolve) => {
+		return await new Promise((resolve) => {
 			const timer = setTimeout(() => {
-				log.info(`${address} did not answer whether it still has this node; keeping it.`);
-				resolve(true);
+				resolve({ isAdopted: true, isReachable: false, reason: 'did not answer' });
 			}, timeout);
 			connection.on('connect', () => {
 				clearTimeout(timer);
-				resolve(true);
+				resolve({ isAdopted: true, isReachable: true });
 			});
 			connection.on('connect_error', (error) => {
 				clearTimeout(timer);
-				if (error?.data?.reason !== 'unknown') {
-					log.info(`Could not ask ${address} whether it still has this node (${error?.message || 'unknown error'}); keeping it.`);
-				}
-
-				resolve(error?.data?.reason !== 'unknown');
+				const isUnknown = (error?.data?.reason === 'unknown');
+				resolve({ isAdopted: !isUnknown, isReachable: isUnknown, reason: (error?.message || 'unknown error') });
 			});
 		});
-		return isAdopted;
 	} finally {
 		connection.close();
 	}
+};
+
+const stillAdopted = async (address, nodeId, timeout = REQUEST_TIMEOUT_MS) => {
+	const { isAdopted, isReachable, reason } = await askStillAdopted(address, nodeId, timeout);
+	if (!isReachable) {
+		log.info(`Could not ask ${address} whether it still has this node (${reason}); keeping it.`);
+	}
+
+	return isAdopted;
 };
 
 const dropStalePeers = async () => {
@@ -1386,8 +1391,17 @@ const reconcileExternalPeers = async () => {
 			continue;
 		}
 
-		if (!await stillAdopted(peer.address, self.id)) {
+		const { isAdopted, isReachable, reason } = await askStillAdopted(peer.address, self.id);
+		if (!isReachable && !unreachableExternalPeers.has(peer.id)) {
+			unreachableExternalPeers.add(peer.id);
+			log.info(`Could not reach ${peer.name || peer.address} (${reason}); keeping it and checking again quietly until it answers.`);
+		} else if (isReachable && unreachableExternalPeers.delete(peer.id)) {
+			log.info(`${peer.name || peer.address} answers again.`);
+		}
+
+		if (!isAdopted) {
 			log.info(`${peer.name || peer.address} no longer has this node paired; removing it.`);
+			unreachableExternalPeers.delete(peer.id);
 			await forgetExternalPeer(peer.id);
 		}
 	}
