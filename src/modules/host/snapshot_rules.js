@@ -10,12 +10,12 @@ const log = createLog('host:snapshot_rules');
 const REPLICATED_PARENTS = ['messier/apps', 'messier/folders', 'messier/time_capsule'];
 const SCOPE_PROPERTY = 'univrs:scope';
 const NODE_SCOPE = 'node';
-const SYNC_INTERVAL_MS = 5 * 60 * 1000;
 const MODES = ['enabled', 'paused', 'disabled'];
 
 let hostModule = null;
 let syncing = false;
 let syncAgain = false;
+const sent = new Map();
 
 const loadRules = async (module) => {
 	try {
@@ -92,11 +92,27 @@ const sync = async () => {
 			syncAgain = false;
 			const { peers } = await DataService.getConfiguration();
 			if (!(peers || []).length || !await holdsVirtualIp()) {
+				sent.clear();
 				continue;
 			}
 
+			const visible = new Set(discovery.discover().map((node) => { return node.id; }));
+			sent.forEach((digest, peerId) => {
+				if (!visible.has(peerId)) {
+					sent.delete(peerId);
+				}
+			});
 			const payload = { rules: await sanoid.exportRules(), policies: await readPolicies() };
-			await hostModule.getPlugin('peer').broadcast('snapshotRules:sync', payload);
+			const digest = JSON.stringify(payload);
+			for (const peer of peers.filter((entry) => { return visible.has(entry.id) && sent.get(entry.id) !== digest; })) {
+				sent.set(peer.id, digest);
+				try {
+					await hostModule.getPlugin('peer').call(peer.id, 'snapshotRules:sync', payload);
+					log.info(`Sent the snapshot rules to ${peer.name || peer.address}.`);
+				} catch (error) {
+					log.warn(`Could not send the snapshot rules to ${peer.name || peer.address}:`, error);
+				}
+			}
 		} while (syncAgain);
 	} catch (error) {
 		log.warn('Could not send the snapshot rules:', error);
@@ -167,10 +183,10 @@ const register = (module) => {
 		})
 		.on('host:network:virtualIp:updated', () => {
 			sync();
+		})
+		.on('host:discovery:updated', () => {
+			sync();
 		});
-	setInterval(() => {
-		sync();
-	}, SYNC_INTERVAL_MS);
 };
 
 export default {
