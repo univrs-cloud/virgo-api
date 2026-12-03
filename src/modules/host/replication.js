@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
+import * as discovery from './discovery.js';
 import { isNodeId } from '../../utils/node_id.js';
 import { createLog } from '../../utils/log.js';
 
@@ -27,6 +28,7 @@ let hostModule = null;
 let syncing = false;
 let syncAgain = false;
 let lock = Promise.resolve();
+const exchanged = new Set();
 
 const exclusive = (task) => {
 	const run = lock.then(task);
@@ -140,6 +142,12 @@ const readPeers = async () => {
 	return [...(peers || []), ...(externalPeers || [])];
 };
 
+const readReachablePeers = async () => {
+	const { peers, externalPeers } = await DataService.getConfiguration();
+	const visible = new Set(discovery.discover().map((node) => { return node.id; }));
+	return [...(peers || []).filter((peer) => { return visible.has(peer.id); }), ...(externalPeers || [])];
+};
+
 const readIdentities = async () => {
 	return (await DataService.getConfiguration()).replicationPeers || [];
 };
@@ -227,9 +235,10 @@ const sync = async () => {
 		do {
 			syncAgain = false;
 			const own = await exclusive(ensureLocal);
-			const peers = await readPeers();
+			const peers = await readReachablePeers();
 			log.info(`Exchanging backup keys with ${peers.length} node(s).`);
 			for (const peer of (own ? peers : [])) {
+				exchanged.add(peer.id);
 				try {
 					await exchangeWith(peer, own);
 				} catch (error) {
@@ -294,6 +303,18 @@ const register = (module) => {
 	});
 	module.eventEmitter.on('host:storage:prepared', () => {
 		sync();
+	});
+	module.eventEmitter.on('host:discovery:updated', async (nodes) => {
+		const visible = new Set((nodes || []).map((node) => { return node.id; }));
+		exchanged.forEach((peerId) => {
+			if (!visible.has(peerId)) {
+				exchanged.delete(peerId);
+			}
+		});
+		const { peers } = await DataService.getConfiguration();
+		if ((peers || []).some((peer) => { return visible.has(peer.id) && !exchanged.has(peer.id); })) {
+			sync();
+		}
 	});
 };
 
