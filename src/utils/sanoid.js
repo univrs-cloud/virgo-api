@@ -39,7 +39,7 @@ const SCHEDULE_SCRIPT = '/usr/local/bin/virgo-snapshot-schedule';
 const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const HOURS = Array.from({ length: 24 }, (value, hour) => { return hour; });
 const TRUE_VALUES = ['1', 'true', 'yes', 'on'];
-const STRUCTURAL_KEY_PATTERN = /template|recursive|skip_children/;
+const STRUCTURAL_KEY_PATTERN = /template|recursive|skip_children|children_only/;
 
 let queue = Promise.resolve();
 
