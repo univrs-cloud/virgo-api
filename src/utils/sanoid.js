@@ -608,6 +608,17 @@ const setValues = (dataset, values) => {
 	});
 };
 
+const addSection = (dataset, values) => {
+	return serialize(async () => {
+		const sections = await read();
+		if (findSection(sections, dataset)) {
+			return;
+		}
+
+		await write([...sections, { name: dataset, values }]);
+	});
+};
+
 const removeSection = (dataset) => {
 	return serialize(async () => {
 		const sections = await read();
@@ -621,4 +632,4 @@ const removeSection = (dataset) => {
 	});
 };
 
-export { MODES, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setValues, removeSection };
+export { MODES, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setValues, addSection, removeSection };

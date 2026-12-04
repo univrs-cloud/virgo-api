@@ -9,6 +9,8 @@ const log = createLog('migrations');
 		await updateNotificationConfiguration();
 		const { default: removeWetty } = await import('./008_remove_wetty.js');
 		await removeWetty();
+		const { default: snapshotOnlyChildren } = await import('./009_snapshot_only_children.js');
+		await snapshotOnlyChildren();
 
 		log.info(`Post install completed successfully!`);
 	} catch (error) {
