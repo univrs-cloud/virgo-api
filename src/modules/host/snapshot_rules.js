@@ -110,6 +110,7 @@ const sync = async () => {
 					await hostModule.getPlugin('peer').call(peer.id, 'snapshotRules:sync', payload);
 					log.info(`Sent the snapshot rules to ${peer.name || peer.address}.`);
 				} catch (error) {
+					sent.delete(peer.id);
 					log.warn(`Could not send the snapshot rules to ${peer.name || peer.address}:`, error);
 				}
 			}
