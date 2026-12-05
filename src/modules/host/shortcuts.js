@@ -3,13 +3,14 @@ import path from 'path';
 import DataService from '../../database/data_service.js';
 import * as discovery from './discovery.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
-import { holdsAddress } from '../../utils/network.js';
-import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcut_owner.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcuts.js';
+import { CONFIG_ASSETS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:shortcuts');
 
-const ICONS_DIR = '/messier/.config/assets/img/shortcuts';
+const ICONS_DIR = `${CONFIG_ASSETS_DIR}/shortcuts`;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const ICON_PATTERN = /^[a-z0-9][a-z0-9._-]{0,254}$/i;
 const SUBDOMAIN_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
@@ -18,11 +19,6 @@ let hostModule = null;
 let syncing = false;
 let syncAgain = false;
 const sent = new Map();
-
-const holdsVirtualIp = async () => {
-	const { virtualIp } = await DataService.getConfiguration();
-	return Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
-};
 
 const describe = (shortcut) => {
 	return {

@@ -1,6 +1,6 @@
 import DataService from '../../database/data_service.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
-import { assertShortcutHere } from '../../utils/shortcut_owner.js';
+import { assertShortcutHere } from '../../utils/shortcuts.js';
 
 const toggleShortcut = async (job, module) => {
 	const { config } = job.data;

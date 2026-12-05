@@ -1,5 +1,5 @@
 import DataService from '../../database/data_service.js';
-import { assertShortcutHere, readReceivedShortcuts } from '../../utils/shortcut_owner.js';
+import { assertShortcutHere, readReceivedShortcuts } from '../../utils/shortcuts.js';
 
 const deleteShortcut = async (job, module) => {
 	const { config } = job.data;

@@ -9,7 +9,8 @@ import docker from '../../utils/docker_client.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { isCoreApp } from '../../utils/core_apps.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
-import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcut_owner.js';
+import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcuts.js';
+import { APPS_DATASET, CONFIG_ASSETS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker');
@@ -87,9 +88,9 @@ const configuredFor = (configured, tier) => {
 
 class DockerModule extends BaseModule {
 	#composeDir = '.docker';
-	#appsDataset = 'messier/apps';
+	#appsDataset = APPS_DATASET;
 	#appsDir;
-	#appIconsDir = '/messier/.config/assets/img/apps';
+	#appIconsDir = `${CONFIG_ASSETS_DIR}/apps`;
 	#platform = (process.arch === 'x64' ? 'amd64' : process.arch);
 	#appLocks = new Map();
 	#configuredRefreshQueue = Promise.resolve();

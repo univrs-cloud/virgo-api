@@ -1,11 +1,17 @@
 import os from 'os';
 import DataService from '../database/data_service.js';
 import * as traefikConfig from './traefik_config.js';
-import { holdsAddress } from './network.js';
+import { holdsVirtualIp } from './virtual_ip.js';
 
 const readNodeNames = async () => {
 	const peers = ((await DataService.getConfiguration()).peers || []);
 	return [os.hostname(), ...peers.map((peer) => { return peer.name; })].filter(Boolean).map((name) => { return String(name).toLowerCase(); });
+};
+
+const assertSubdomainFree = async (subdomain) => {
+	if (subdomain && (await readNodeNames()).includes(String(subdomain).toLowerCase())) {
+		throw new Error(`'${subdomain}' is a node's name, choose another subdomain.`);
+	}
 };
 
 const getShortcutOwner = async (url) => {
@@ -25,11 +31,6 @@ const getShortcutOwner = async (url) => {
 	return ((await readNodeNames()).includes(label) ? label : null);
 };
 
-const holdsVirtualIp = async () => {
-	const { virtualIp } = await DataService.getConfiguration();
-	return Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
-};
-
 const assertShortcutHere = async (url) => {
 	const owner = await getShortcutOwner(url);
 	if (owner && owner !== os.hostname().toLowerCase()) {
@@ -46,6 +47,7 @@ const readReceivedShortcuts = async () => {
 };
 
 export {
+	assertSubdomainFree,
 	getShortcutOwner,
 	assertShortcutHere,
 	readReceivedShortcuts
