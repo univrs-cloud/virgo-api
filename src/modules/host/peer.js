@@ -36,7 +36,7 @@ const PEER_ROUTE_PREFIX = 'peer.';
 const PIHOLE_DNSMASQ_PATH = '/messier/apps/pihole/dnsmasq.d';
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
-const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify'];
+const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'external:link', 'external:forget'];
 const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync'];
 const SSH_PORT = 22;
 const REACH_TIMEOUT_MS = 5000;
@@ -424,9 +424,9 @@ const publishExternalPeers = async () => {
 	hostModule?.eventEmitter.emit('host:peers:external:updated', peers.map((peer) => { return peer.id; }));
 };
 
-const saveExternalPeer = async ({ id, name, address, key, role }) => {
+const saveExternalPeer = async ({ id, name, address, key, role, linkedBy = null }) => {
 	const peers = await readExternalPeers();
-	const peer = { id, name, address, key, role, pairedAt: new Date().toISOString() };
+	const peer = { id, name, address, key, role, linkedBy, pairedAt: new Date().toISOString() };
 	await DataService.setConfiguration('externalPeers', [...peers.filter((entry) => { return entry.id !== id; }), peer]);
 	log.info(`Saved external node ${name || address} (${id}) at ${address}, it is the ${role}.`);
 	await publishExternalPeers();
@@ -454,6 +454,28 @@ const forgetPeer = async (nodeId) => {
 	await pruneRemovals();
 	await publishPeers();
 	hostModule?.eventEmitter.emit('host:peer:updated');
+	releaseExternals(peer || { id: nodeId }).catch((error) => {
+		log.warn(`Could not update the external nodes after forgetting ${peer?.name || peer?.address || nodeId}:`, error);
+	});
+};
+
+const releaseExternals = async (forgotten) => {
+	const recipients = await readRecipients();
+	const results = await Promise.allSettled(recipients.map((external) => { return call(external.id, 'external:forget', { id: forgotten.id }); }));
+	results.forEach((result, index) => {
+		if (result.status === 'rejected') {
+			log.warn(`Could not tell ${recipients[index].name || recipients[index].address} that ${forgotten.name || forgotten.address || forgotten.id} left the cluster:`, result.reason);
+		}
+	});
+
+	if ((await readConfiguration()).length) {
+		return;
+	}
+
+	for (const external of (await readExternalPeers()).filter((entry) => { return entry.linkedBy; })) {
+		log.info(`This node left the cluster, so it no longer keeps ${external.name || external.address} paired.`);
+		await unlinkExternal(external);
+	}
 };
 
 /** Adopting one node does not preclude adopting another, so this appends rather than replaces. */
@@ -798,6 +820,52 @@ const attachNamespace = () => {
 
 			respond({ status: 'ok' });
 		});
+		handle('external:link', async (payload, respond) => {
+			const sender = connection.identity.peer;
+			log.info(`external:link from ${sender.name || sender.address} (${sender.id}).`);
+			if (connection.identity.external && sender.role !== 'source') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const self = await describeSelf();
+			const node = payload?.node;
+			if (!isNodeId(node?.id) || node.id === self.id || !net.isIPv4(String(node.address || '')) || !KEY_PATTERN.test(String(payload.key || ''))) {
+				log.warn(`Refused external:link from ${sender.name || sender.address}: nothing valid to pair with.`);
+				respond({ status: 'failed', message: 'Nothing to pair with.' });
+				return;
+			}
+
+			const existing = await findExternalPeer(node.id);
+			if (await findPeer(node.id) || (existing && !existing.linkedBy)) {
+				respond({ status: 'failed', message: `${self.name || self.address} is already paired with ${node.name || node.address}.` });
+				return;
+			}
+
+			const name = (LABEL_PATTERN.test(String(node.name || '')) ? node.name : node.address);
+			await saveExternalPeer({ id: node.id, name, address: node.address, key: payload.key, role: (connection.identity.external ? 'source' : 'recipient'), linkedBy: sender.id });
+			respond({ status: 'ok', clock: await loadClock() });
+		});
+		handle('external:forget', async (payload, respond) => {
+			const sender = connection.identity.peer;
+			log.info(`external:forget from ${sender.name || sender.address} (${sender.id}).`);
+			if (connection.identity.external && sender.role !== 'source') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const linked = await findExternalPeer(payload?.id);
+			if (linked?.linkedBy && connection.identity.external) {
+				await forgetExternalPeer(linked.id);
+			}
+
+			respond({ status: 'ok', clock: await loadClock() });
+			if (linked?.linkedBy && !connection.identity.external) {
+				unlinkExternal(linked).catch((error) => {
+					log.warn(`Could not forget ${linked.name || linked.address}:`, error);
+				});
+			}
+		});
 		handle('peer:link', async (payload, respond) => {
 			log.info(`peer:link from ${connection.identity.peer.name || connection.identity.peer.address} (${connection.identity.peer.id}).`);
 			const self = await describeSelf();
@@ -824,7 +892,8 @@ const attachNamespace = () => {
 				return { id: peer.id, name: peer.name, address: peer.address, pairedClock: (Number(peer.pairedClock) || 0) };
 			});
 			const removed = (await readRemoved()).map((entry) => { return { id: entry.id, clock: (Number(entry.clock) || 0) }; });
-			respond({ status: 'ok', peers, removed, clock: await loadClock() });
+			const externals = (await readExternalPeers()).map((entry) => { return entry.id; });
+			respond({ status: 'ok', peers, removed, externals, clock: await loadClock() });
 		});
 		handle('replication:verify', async (payload, respond) => {
 			log.info(`${connection.identity.peer.name || connection.identity.peer.address} asked this node to log in to it for backups.`);
@@ -1025,6 +1094,40 @@ const link = async (first, second) => {
 	log.info(`Linked ${first.name || first.address} with ${second.name || second.address}.`);
 };
 
+const linkExternal = async (peer, external) => {
+	log.info(`Linking ${peer.name || peer.address} with external node ${external.name || external.address}.`);
+	const key = crypto.randomBytes(KEY_BYTES).toString('hex');
+	await call(external.id, 'external:link', { node: { id: peer.id, name: peer.name, address: peer.address }, key });
+	await call(peer.id, 'external:link', { node: { id: external.id, name: external.name, address: external.address }, key });
+	log.info(`Linked ${peer.name || peer.address} with external node ${external.name || external.address}.`);
+};
+
+const unlinkExternal = async (external) => {
+	try {
+		await call(external.id, 'peer:remove');
+	} catch (error) {
+		log.warn(`Could not tell ${external.name || external.address} it was removed:`, error);
+	}
+
+	await forgetExternalPeer(external.id);
+};
+
+const readRecipients = async () => {
+	return (await readExternalPeers()).filter((external) => { return external.role === 'recipient'; });
+};
+
+const linkAll = async (pairs) => {
+	const results = await Promise.allSettled(pairs.map(({ peer, external }) => { return linkExternal(peer, external); }));
+	return pairs.filter((pair, index) => {
+		if (results[index].status === 'fulfilled') {
+			return false;
+		}
+
+		log.warn(`Could not link ${pair.peer.name || pair.peer.address} with ${pair.external.name || pair.external.address}:`, results[index].reason);
+		return true;
+	});
+};
+
 const introduce = async (nodeId) => {
 	const newcomer = await findPeer(nodeId);
 	const others = (await readConfiguration()).filter((peer) => { return peer.id !== nodeId; });
@@ -1082,7 +1185,9 @@ const adopt = async (job, module) => {
 	await reportProgress(job, module, `Adopting ${peer.name || peer.address}...`);
 	const node = await pairOnce(peer.id, peer.address, true);
 	await reportProgress(job, module, `Introducing ${node.name || peer.address} to the other nodes...`);
-	const failed = await introduce(node.id);
+	const newcomer = await findPeer(node.id);
+	const unlinked = await linkAll((await readRecipients()).map((external) => { return { peer: newcomer, external }; }));
+	const failed = [...await introduce(node.id), ...unlinked.map(({ external }) => { return external.name || external.address; })];
 	if (failed.length) {
 		return `Adopted ${node.name || peer.address}. ${failed.join(', ')} could not be reached and will pair with it when they next see this node.`;
 	}
@@ -1123,6 +1228,10 @@ const adoptExternal = async (job, module) => {
 
 	if ((await ownAddresses()).includes(address)) {
 		throw new Error(`${address} is this node.`);
+	}
+
+	if (!await holdsVirtualIp()) {
+		throw new Error('Only the node holding the virtual IP can adopt an external backup node.');
 	}
 
 	const local = discovery.discover().find((node) => { return node.address === address || (node.holdsVirtualIp && node.virtualIp === address); });
@@ -1170,6 +1279,12 @@ const adoptExternal = async (job, module) => {
 
 		await forgetExternalPeer(node.id);
 		throw new Error(`Could not set up backups with ${name}. ${error.message}`, { cause: error.cause });
+	}
+
+	const external = await findExternalPeer(node.id);
+	const unlinked = await linkAll((await readConfiguration()).map((peer) => { return { peer, external }; }));
+	if (unlinked.length) {
+		return `Adopted ${name} as an external backup node. ${unlinked.map(({ peer }) => { return peer.name || peer.address; }).join(', ')} could not be reached and will pair with it when this node next sees them.`;
 	}
 
 	return `Adopted ${name} as an external backup node.`;
@@ -1339,6 +1454,14 @@ const reconcilePeers = async (peer) => {
 			log.warn(`Could not pair ${peer.name || peer.address} with ${other.name || node.address}:`, error);
 		}
 	}
+
+	const externals = (answer.externals || []);
+	const missing = (await readRecipients()).filter((external) => { return !externals.includes(external.id); });
+	for (const external of missing) {
+		log.info(`${peer.name || peer.address} is not paired with external node ${external.name || external.address}; pairing them.`);
+	}
+
+	await linkAll(missing.map((external) => { return { peer, external }; }));
 };
 
 /** Checked when a peer turns up on the network, which covers both sides of the case: this node
@@ -1452,6 +1575,7 @@ const remove = async (job, module) => {
 		}
 
 		await forgetExternalPeer(external.id);
+		await broadcast('external:forget', { id: external.id });
 		return `${external.name || external.address} removed.`;
 	}
 
