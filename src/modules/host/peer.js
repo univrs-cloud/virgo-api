@@ -16,6 +16,7 @@ import { getOwnAddress, holdsAddress } from '../../utils/network.js';
 import { getNodeId, isNodeId } from '../../utils/node_id.js';
 import docker from '../../utils/docker_client.js';
 import { createLog } from '../../utils/log.js';
+import * as setup from '../../utils/setup_state.js';
 
 const log = createLog('host:peer');
 
@@ -541,6 +542,10 @@ const receiveExternalRequest = async (connection, request) => {
 		return refuse('Pairing was refused.');
 	}
 
+	if (!setup.isCompleted()) {
+		return refuse(`${here} has not finished its own setup yet.`);
+	}
+
 	if (discovery.discover().some((node) => { return node.id === request.id || node.address === address; })) {
 		return refuse(`${here} is on the same network as ${name}. Adopt it from the list of nodes instead.`);
 	}
@@ -674,6 +679,11 @@ const attachNamespace = () => {
 				const offered = (request?.id < self.id && KEY_PATTERN.test(String(request.key || '')));
 				if (!request?.id || request.id === self.id) {
 					acknowledge({ status: 'failed', message: 'Pairing was refused.' });
+					return;
+				}
+
+				if (!setup.isCompleted()) {
+					acknowledge({ status: 'failed', message: `Pairing was refused: ${self.name || self.address} has not finished its own setup yet.` });
 					return;
 				}
 
