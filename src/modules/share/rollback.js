@@ -2,12 +2,22 @@ import fs from 'fs';
 import { execa } from 'execa';
 import ini from 'ini';
 
-const rollbackFolder = async (job, module) => {
+const LABELS = {
+	folder: 'Folder',
+	backupDisk: 'Backup disk'
+};
+
+const rollbackShare = async (job, module) => {
 	const { config } = job.data;
-	const { name } = config;
-	const shareConfigFile = await module.findFolderShareConfigFile(name);
+	const { type, name } = config;
+	if (!Object.hasOwn(LABELS, type)) {
+		throw new Error(`Share type is required and must be one of: ${Object.keys(LABELS).join(', ')}.`);
+	}
+
+	const label = LABELS[type];
+	const shareConfigFile = (type === 'folder' ? await module.findFolderShareConfigFile(name) : module.backupDisksConf);
 	if (shareConfigFile === null) {
-		throw new Error(`Folder "${name}" not found in config.`);
+		throw new Error(`${label} "${name}" not found in config.`);
 	}
 
 	let shares = {};
@@ -18,33 +28,33 @@ const rollbackFolder = async (job, module) => {
 	}
 	const share = shares[name];
 	if (!share?.path) {
-		throw new Error(`Folder "${share?.comment || name}" has no path.`);
+		throw new Error(`${label} "${share?.comment || name}" has no path.`);
 	}
 
 	const snapshotName = String(config?.snapshot ?? '');
 	if (snapshotName === '') {
-		throw new Error(`No snapshot was given to roll folder ${share.comment} back to.`);
+		throw new Error(`No snapshot was given to roll ${label.toLowerCase()} ${share.comment} back to.`);
 	}
 
 	const dataset = await module.pathToZfsDataset(share.path);
-	if (!module.isFolderDataset(dataset)) {
-		throw new Error(`Folder ${share.comment} cannot be rolled back.`);
+	if (!(type === 'folder' ? module.isFolderDataset(dataset) : module.isBackupDiskDataset(dataset))) {
+		throw new Error(`${label} ${share.comment} cannot be rolled back.`);
 	}
 
 	const snapshot = `${dataset}@${snapshotName}`;
 	const { exitCode: snapshotExists } = await execa('zfs', ['list', '-j', '-o', 'name', '-t', 'snapshot', snapshot], { reject: false });
 	if (snapshotExists !== 0) {
-		throw new Error(`Folder ${share.comment} snapshot not found.`);
+		throw new Error(`${label} ${share.comment} snapshot not found.`);
 	}
 
-	await module.updateJobProgress(job, `Rolling back folder ${share.comment}...`);
+	await module.updateJobProgress(job, `Rolling back ${label.toLowerCase()} ${share.comment}...`);
 	try {
 		await execa('zfs', ['rollback', '-r', snapshot]);
 	} catch (error) {
-		throw new Error(`Could not roll back folder ${share.comment}.`);
+		throw new Error(`Could not roll back ${label.toLowerCase()} ${share.comment}.`);
 	}
 
-	return `Folder ${share.comment} rolled back.`;
+	return `${label} ${share.comment} rolled back.`;
 };
 
 export default {
@@ -55,7 +65,7 @@ export default {
 	jobs: {
 		'share:rollback': async (job, module) => {
 			try {
-				return await rollbackFolder(job, module);
+				return await rollbackShare(job, module);
 			} finally {
 				module.eventEmitter.emit('host:storage:snapshots:fetch');
 				module.eventEmitter.emit('shares:updated');

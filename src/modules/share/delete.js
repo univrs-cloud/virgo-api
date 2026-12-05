@@ -77,6 +77,11 @@ const deleteBackupDisk = async (job, module) => {
 
 	await module.updateJobProgress(job, `Deleting backup disk ${share.comment}...`);
 	await execa('zfs', ['destroy', '-r', dataset]);
+	try {
+		await sanoid.removeSection(dataset);
+	} catch (error) {
+		log.error(`Could not remove the ${dataset} snapshots configuration: ${error.message}`);
+	}
 	delete shares[name];
 	fs.writeFileSync(module.backupDisksConf, ini.stringify(shares), 'utf8');
 	await execa('smbcontrol', ['all', 'reload-config']);

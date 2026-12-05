@@ -2,17 +2,27 @@ import fs from 'fs';
 import ini from 'ini';
 import * as sanoid from '../../utils/sanoid.js';
 
+const LABELS = {
+	folder: 'Folder',
+	backupDisk: 'Backup disk'
+};
+
 const updateSnapshots = async (job, module) => {
 	const { config } = job.data;
-	const { name, rule } = config;
+	const { type, name, rule } = config;
+	if (!Object.hasOwn(LABELS, type)) {
+		throw new Error(`Share type is required and must be one of: ${Object.keys(LABELS).join(', ')}.`);
+	}
+
 	const mode = String(config?.mode ?? '').toLowerCase();
 	if ((mode || !rule) && !sanoid.MODES.includes(mode)) {
 		throw new Error(`Snapshots mode must be one of: ${sanoid.MODES.join(', ')}.`);
 	}
 
-	const shareConfigFile = await module.findFolderShareConfigFile(name);
+	const label = LABELS[type];
+	const shareConfigFile = (type === 'folder' ? await module.findFolderShareConfigFile(name) : module.backupDisksConf);
 	if (shareConfigFile === null) {
-		throw new Error(`Folder "${name}" not found in config.`);
+		throw new Error(`${label} "${name}" not found in config.`);
 	}
 
 	let shares = {};
@@ -23,15 +33,15 @@ const updateSnapshots = async (job, module) => {
 	}
 	const share = shares[name];
 	if (!share?.path) {
-		throw new Error(`Folder "${share?.comment || name}" has no path.`);
+		throw new Error(`${label} "${share?.comment || name}" has no path.`);
 	}
 
 	const dataset = await module.pathToZfsDataset(share.path);
-	if (!module.isFolderDataset(dataset)) {
-		throw new Error(`Snapshots of folder "${share.comment}" cannot be changed.`);
+	if (!(type === 'folder' ? module.isFolderDataset(dataset) : module.isBackupDiskDataset(dataset))) {
+		throw new Error(`Snapshots of ${label.toLowerCase()} "${share.comment}" cannot be changed.`);
 	}
 
-	await module.updateJobProgress(job, `Updating folder ${share.comment} snapshots...`);
+	await module.updateJobProgress(job, `Updating ${label.toLowerCase()} ${share.comment} snapshots...`);
 	if (mode) {
 		await sanoid.setMode(dataset, mode);
 	}
@@ -40,10 +50,10 @@ const updateSnapshots = async (job, module) => {
 	}
 	module.eventEmitter.emit('shares:updated');
 	if (rule) {
-		return `Folder ${share.comment} snapshots ${(mode ? `${mode}, ` : '')}following the rule ${rule}.`;
+		return `${label} ${share.comment} snapshots ${(mode ? `${mode}, ` : '')}following the rule ${rule}.`;
 	}
 
-	return `Folder ${share.comment} snapshots ${mode}.`;
+	return `${label} ${share.comment} snapshots ${mode}.`;
 };
 
 export default {

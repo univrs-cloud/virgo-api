@@ -95,6 +95,13 @@ class ShareModule extends BaseModule {
 		return (name.startsWith(prefix) && child !== '' && !child.includes('/'));
 	}
 
+	isBackupDiskDataset(dataset) {
+		const prefix = `${this.backupDisksDataset}/`.toLowerCase();
+		const name = String(dataset ?? '').toLowerCase();
+		const child = name.slice(prefix.length);
+		return (name.startsWith(prefix) && child !== '' && !child.includes('/'));
+	}
+
 	async pathToZfsDataset(sharePath) {
 		if (sharePath === null) {
 			return null;
@@ -206,10 +213,10 @@ class ShareModule extends BaseModule {
 				projectspaceUsageByDataset.set(datasetName, await this.#getProjectspaceUsage(datasetName));
 			}));
 
-			const folderDatasets = Object.values(shares)
+			const snapshotDatasets = Object.values(shares)
 				.map((value) => { return datasetByMountpoint.get(value['path'])?.name; })
-				.filter((dataset) => { return this.isFolderDataset(dataset); });
-			const snapshotPolicies = await sanoid.getPolicies(folderDatasets);
+				.filter((dataset) => { return this.isFolderDataset(dataset) || this.isBackupDiskDataset(dataset); });
+			const snapshotPolicies = await sanoid.getPolicies(snapshotDatasets);
 
 			let promises = Object.entries(shares).map(async ([name, value]) => {
 				let share = {
