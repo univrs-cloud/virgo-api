@@ -9,6 +9,7 @@ import docker from '../../utils/docker_client.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { isCoreApp } from '../../utils/core_apps.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
+import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcut_owner.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker');
@@ -327,6 +328,11 @@ class DockerModule extends BaseModule {
 			const policies = await sanoid.getPolicies(apps.map((entry) => { return entry.dataset; }));
 			for (const entry of apps) {
 				entry.snapshotPolicy = policies[entry.dataset];
+			}
+			const received = await readReceivedShortcuts();
+			for (const entry of configured.filter((item) => { return item.type === 'shortcut'; })) {
+				entry.owner = await getShortcutOwner(entry.url);
+				entry.isReceived = received.includes(entry.name);
 			}
 			this.setState('configured', configured);
 		} catch (error) {

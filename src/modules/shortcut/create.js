@@ -5,6 +5,7 @@ import stream from 'stream';
 import { promisify } from 'util';
 import * as changeCase from 'change-case';
 import DataService from '../../database/data_service.js';
+import { assertShortcutHere } from '../../utils/shortcut_owner.js';
 
 const streamPipeline = promisify(stream.pipeline);
 
@@ -19,6 +20,7 @@ const assertSubdomainFree = async (subdomain) => {
 const createShortcut = async (job, module) => {
 	const { config } = job.data;
 	await assertSubdomainFree(config?.traefik?.subdomain);
+	await assertShortcutHere(config?.url);
 	await module.updateJobProgress(job, `${config?.title} shortcut is creating...`);
 	let icon = '';
 	if (config?.icon && config.icon !== '') {

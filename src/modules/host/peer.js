@@ -37,7 +37,7 @@ const PIHOLE_DNSMASQ_PATH = '/messier/apps/pihole/dnsmasq.d';
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
 const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'external:link', 'external:forget'];
-const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync'];
+const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync', 'shortcuts:sync', 'shortcuts:icon'];
 const SSH_PORT = 22;
 const REACH_TIMEOUT_MS = 5000;
 const EXTERNAL_REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -914,6 +914,14 @@ const attachNamespace = () => {
 		});
 		handle('snapshotRules:sync', async (payload, respond) => {
 			const answer = (await hostModule?.getPlugin('snapshot_rules')?.receive(connection.identity.peer, payload)) || { status: 'failed', message: 'Could not take the snapshot rules.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
+		handle('shortcuts:sync', async (payload, respond) => {
+			const answer = (await hostModule?.getPlugin('shortcuts')?.receive(connection.identity.peer, payload)) || { status: 'failed', message: 'Could not take the shortcuts.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
+		handle('shortcuts:icon', async (payload, respond) => {
+			const answer = (await hostModule?.getPlugin('shortcuts')?.readIcon(payload)) || { status: 'failed', message: 'No such icon.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('virtualIp:configure', async (payload, respond) => {

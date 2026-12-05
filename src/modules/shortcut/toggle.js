@@ -1,5 +1,6 @@
 import DataService from '../../database/data_service.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
+import { assertShortcutHere } from '../../utils/shortcut_owner.js';
 
 const toggleShortcut = async (job, module) => {
 	const { config } = job.data;
@@ -8,6 +9,7 @@ const toggleShortcut = async (job, module) => {
 		throw new Error(`Shortcut not found.`);
 	}
 
+	await assertShortcutHere(existingShortcut.url);
 	const existingConfig = (await traefikConfig.readAll()).find((entry) => { return traefikConfig.match(entry, existingShortcut); });
 	if (!existingConfig) {
 		throw new Error(`${existingShortcut.title} shortcut doesn't use the proxy.`);

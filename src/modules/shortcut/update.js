@@ -5,6 +5,7 @@ import stream from 'stream';
 import { promisify } from 'util';
 import * as changeCase from 'change-case';
 import DataService from '../../database/data_service.js';
+import { assertShortcutHere } from '../../utils/shortcut_owner.js';
 
 const streamPipeline = promisify(stream.pipeline);
 
@@ -24,6 +25,8 @@ const updateShortcut = async (job, module) => {
 		throw new Error(`Shortcut not found.`);
 	}
 
+	await assertShortcutHere(existingShortcut.url);
+	await assertShortcutHere(config?.url);
 	await module.updateJobProgress(job, `${existingShortcut.title} shortcut is updating...`);
 	let icon = existingShortcut.icon;
 	if (config?.icon && config.icon !== '') {
