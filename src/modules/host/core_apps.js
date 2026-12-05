@@ -7,13 +7,14 @@ import config from '../../../config.js';
 import DataService from '../../database/data_service.js';
 import { getCoreApps, getCoreAppTitle } from '../../utils/core_apps.js';
 import { getOwnAddress } from '../../utils/network.js';
+import { isFleetZone } from '../../utils/certificate.js';
 import docker from '../../utils/docker_client.js';
 import { getQueueName } from '../../queues.js';
+import { APPS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:core_apps');
 
-const APPS_DIR = '/messier/apps';
 const COMPOSE_DIR = '.docker';
 const ENV_LINE_PATTERN = /^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/gm;
 // Nothing can be signed into until these exist: traefik answers on the node's name, authelia owns the
@@ -25,10 +26,6 @@ const SSL_EMAIL = 'voyager@univrs.cloud';
 const CORE_APP_ENV = {
 	authelia: ({ fqdn }) => { return { DOMAIN: fqdn, CERTRESOLVER: (isFleetZone(fqdn) ? '' : 'le') }; },
 	traefik: ({ fqdn }) => { return { DOMAIN: fqdn, CERTRESOLVER: (isFleetZone(fqdn) ? 'ledns' : 'le'), TRAEFIK_DASHBOARD_CERTRESOLVER: (isFleetZone(fqdn) ? '' : 'le'), EMAIL: SSL_EMAIL }; }
-};
-
-const isFleetZone = (fqdn) => {
-	return String(fqdn || '').toLowerCase().endsWith(`.${config.fleet.zone}`);
 };
 
 const getNodeAddress = async () => {
