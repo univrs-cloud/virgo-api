@@ -159,13 +159,15 @@ const removeFile = async (file) => {
 	await fs.rm(file, { force: true });
 };
 
-const updateSambaName = async (cluster) => {
+const updateSamba = async (cluster, virtualIp) => {
 	const original = await fs.readFile(SAMBA_CONFIGURATION_FILE, 'utf8');
 	let configuration = original;
 	for (const [key, value] of Object.entries({
 		'netbios name': cluster.toLowerCase().slice(0, 15),
 		'server string': cluster.toLowerCase(),
-		'multicast dns register': 'no'
+		'multicast dns register': 'no',
+		'interfaces': ['127.0.0.1', virtualIp?.address].filter(Boolean).join(' '),
+		'bind interfaces only': 'yes'
 	})) {
 		const option = new RegExp(`^[\\t ]*${key}[\\t ]*=.*$`, 'gmi');
 		const setting = `   ${key} = ${value}`;
@@ -183,6 +185,11 @@ const updateSambaName = async (cluster) => {
 		await execa('systemctl', ['try-restart', 'winbind.service']);
 	}
 	await execa('systemctl', ['try-restart', 'smbd.service', NETBIOS_UNIT]);
+};
+
+const isSambaListening = async (address) => {
+	const { stdout } = await execa('ss', ['-Hltn', `sport = :${SAMBA_PORT}`], { reject: false });
+	return stdout.split('\n').some((line) => { return line.trim().split(/\s+/)[3] === `${address}:${SAMBA_PORT}`; });
 };
 
 const isVirtualIpActivating = async () => {
@@ -205,10 +212,14 @@ const announceCluster = async () => {
 	const { hostname, domainName } = await readIdentity();
 	const labels = domainName.split('.');
 	const name = (labels.length >= 3 ? labels[0] : hostname).toLowerCase();
-	await updateSambaName(name);
+	await updateSamba(name, virtualIp);
 
 	const isAnnouncing = Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
 	await setNetbios(isAnnouncing);
+	if (isAnnouncing && !await isSambaListening(virtualIp.address)) {
+		log.info(`Restarting Samba to serve the shares on ${virtualIp.address}.`);
+		await execa('systemctl', ['try-restart', 'smbd.service']);
+	}
 
 	if (!isAnnouncing) {
 		await removeFile(CLUSTER_SERVICE_FILE);
