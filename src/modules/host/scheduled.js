@@ -1,3 +1,5 @@
+import { execa } from 'execa';
+
 const register = (module) => {
 	module.generateUpdates();
 	
@@ -5,6 +7,11 @@ const register = (module) => {
 	module.addJobSchedule(
 		'host:updates:check',
 		{ pattern: '0 0 0 * * *' }
+	);
+
+	module.addJobSchedule(
+		'host:apt:autoclean',
+		{ pattern: '0 0 3 * * *' }
 	);
 
 	module.addJobSchedule(
@@ -24,6 +31,14 @@ export default {
 	jobs: {
 		'host:updates:check': async (job, module) => {
 			module.generateUpdates();
+			return ``;
+		},
+		'host:apt:autoclean': async (job, module) => {
+			if (await module.isUpdateInProgress()) {
+				return ``;
+			}
+
+			await execa('apt', ['autoclean']);
 			return ``;
 		},
 		'host:storage:refresh': async (job, module) => {
