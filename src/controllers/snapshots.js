@@ -1,59 +1,42 @@
 import path from 'path';
 import { spawn } from 'child_process';
 import { once } from 'events';
-import { lstat, readdir, realpath, stat } from 'fs/promises';
+import { readdir, realpath, stat } from 'fs/promises';
 import express from 'express';
 import * as authelia from '../utils/authelia.js';
+import { NEXTCLOUD_DIR, NEXTCLOUD_DATA_ROOT, NEXTCLOUD_USER_FILES, NEXTCLOUD_USER_TRASH, NEXTCLOUD_GROUP_FOLDERS, NEXTCLOUD_SYSTEM_FOLDERS, NEXTCLOUD_APP_DATA_FOLDER_PREFIX } from '../utils/nextcloud.js';
+import { resolveTarget, resolveSnapshotRoot, resolveSelection } from '../utils/snapshot_paths.js';
+import { FOLDERS_DIR } from '../utils/pool.js';
 
-const SNAPSHOT_PATH_PATTERN = /^\/messier\/apps\/nextcloud\/\.zfs\/snapshot\/[^/]+(\/.+)$/;
-const FOLDER_SNAPSHOT_PATH_PATTERN = /^\/messier\/folders\/[^/]+\/\.zfs\/snapshot\/[^/]+(\/.+)$/;
-const DATASET = 'messier/apps/nextcloud';
-const FOLDER_DATASET_PATTERN = /^messier\/folders\/[^/\0]+$/;
+const SNAPSHOT_PATH_PATTERN = new RegExp(`^${NEXTCLOUD_DIR}/\\.zfs/snapshot/[^/]+(/.+)$`);
+const FOLDER_SNAPSHOT_PATH_PATTERN = new RegExp(`^${FOLDERS_DIR}/[^/]+/\\.zfs/snapshot/[^/]+(/.+)$`);
 const SELECTION_LIMIT = '8mb';
-const MAX_SELECTION_PATHS = 50000;
-const DATA_ROOT = '/data';
-const USER_FOLDERS = ['files', 'files_trashbin'];
-const GROUP_FOLDERS = '__groupfolders';
-const SYSTEM_FOLDERS = ['files_external'];
-const SYSTEM_FOLDER_PREFIX = 'appdata_';
+const USER_FOLDERS = [NEXTCLOUD_USER_FILES, NEXTCLOUD_USER_TRASH];
 
 const router = express.Router();
 
 const isUserContent = (relPath, isDir) => {
-	if (relPath === DATA_ROOT) {
+	if (relPath === NEXTCLOUD_DATA_ROOT) {
 		return isDir;
 	}
-	if (!relPath.startsWith(`${DATA_ROOT}/`)) {
+	if (!relPath.startsWith(`${NEXTCLOUD_DATA_ROOT}/`)) {
 		return false;
 	}
 
-	const [top, sub, ...rest] = relPath.slice(DATA_ROOT.length + 1).split('/');
-	if (top.startsWith(SYSTEM_FOLDER_PREFIX) || SYSTEM_FOLDERS.includes(top)) {
+	const [top, sub, ...rest] = relPath.slice(NEXTCLOUD_DATA_ROOT.length + 1).split('/');
+	if (top.startsWith(NEXTCLOUD_APP_DATA_FOLDER_PREFIX) || NEXTCLOUD_SYSTEM_FOLDERS.includes(top)) {
 		return false;
 	}
 	if (sub === undefined) {
 		return isDir;
 	}
-	if (top === GROUP_FOLDERS) {
+	if (top === NEXTCLOUD_GROUP_FOLDERS) {
 		return true;
 	}
 	if (!USER_FOLDERS.includes(sub)) {
 		return false;
 	}
 	return (rest.length > 0 || isDir);
-};
-
-const resolveTarget = (dataset) => {
-	if (dataset === undefined || dataset === null || dataset === '') {
-		return { dataset: DATASET, mountpoint: `/${DATASET}`, isNextcloud: true };
-	}
-
-	const name = String(dataset);
-	if (!FOLDER_DATASET_PATTERN.test(name) || ['.', '..'].includes(name.split('/')[2])) {
-		return null;
-	}
-
-	return { dataset: name, mountpoint: `/${name}`, isNextcloud: false };
 };
 
 const sendFolder = (target, res) => {
@@ -118,68 +101,6 @@ const authorizeAdmin = async (req, res) => {
 	}
 
 	return true;
-};
-
-const isCleanPath = (value) => {
-	return typeof value === 'string' && value.startsWith('/') && !value.includes('\0') && !value.includes('\n') && !value.endsWith('/') && path.posix.normalize(value) === value;
-};
-
-const isInside = (child, folder) => {
-	return child.startsWith(`${folder}/`);
-};
-
-const resolveSnapshotRoot = async (target, snapshot) => {
-	if (typeof snapshot !== 'string' || !snapshot || snapshot.includes('/') || snapshot.includes('\0') || ['.', '..'].includes(snapshot)) {
-		return null;
-	}
-
-	const snapshotsRoot = `${target.mountpoint}/.zfs/snapshot`;
-	try {
-		const root = await realpath(`${snapshotsRoot}/${snapshot}`);
-		return (root === `${snapshotsRoot}/${snapshot}` ? root : null);
-	} catch (error) {
-		return null;
-	}
-};
-
-const resolveSelection = async (target, root, selection) => {
-	const paths = (Array.isArray(selection?.items) ? selection.items : []);
-	const excluded = (Array.isArray(selection?.excluded) ? selection.excluded : []);
-	if (!paths.length || paths.length + excluded.length > MAX_SELECTION_PATHS || !paths.every(isCleanPath) || !excluded.every(isCleanPath)) {
-		return null;
-	}
-
-	const items = [];
-	for (const relPath of [...new Set(paths)].sort()) {
-		if (items.some((item) => { return item.isDir && isInside(relPath, item.path); })) {
-			continue;
-		}
-
-		let stats;
-		try {
-			if (await realpath(`${root}${relPath}`) !== `${root}${relPath}`) {
-				return null;
-			}
-			stats = await lstat(`${root}${relPath}`);
-		} catch (error) {
-			return null;
-		}
-
-		if ((!stats.isFile() && !stats.isDirectory()) || (target.isNextcloud && !isUserContent(relPath, stats.isDirectory()))) {
-			return null;
-		}
-		items.push({ path: relPath, isDir: stats.isDirectory() });
-	}
-
-	let common = path.posix.dirname(items[0].path);
-	while (common !== '/' && !items.every((item) => { return isInside(item.path, common); })) {
-		common = path.posix.dirname(common);
-	}
-	if (common === '/' && target.isNextcloud) {
-		return null;
-	}
-
-	return { items, excluded: new Set(excluded), common: (common === '/' ? '' : common) };
 };
 
 const selectionName = (target, selection) => {
@@ -325,20 +246,26 @@ router.post('/snapshots/download', express.urlencoded({ extended: false, limit: 
 		return;
 	}
 
-	const snapshotTarget = resolveTarget(requested?.dataset);
-	if (!snapshotTarget) {
+	let snapshotTarget;
+	try {
+		snapshotTarget = resolveTarget(requested?.dataset);
+	} catch (error) {
 		res.sendStatus(400);
 		return;
 	}
 
-	const root = await resolveSnapshotRoot(snapshotTarget, requested?.snapshot);
-	if (!root) {
+	let root;
+	try {
+		root = await resolveSnapshotRoot(snapshotTarget, requested?.snapshot);
+	} catch (error) {
 		res.sendStatus(404);
 		return;
 	}
 
-	const selection = await resolveSelection(snapshotTarget, root, requested);
-	if (!selection) {
+	let selection;
+	try {
+		selection = await resolveSelection(snapshotTarget, root, requested, (relPath, isDir) => { return !snapshotTarget.isNextcloud || isUserContent(relPath, isDir); });
+	} catch (error) {
 		res.sendStatus(400);
 		return;
 	}

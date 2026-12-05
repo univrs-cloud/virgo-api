@@ -2,67 +2,19 @@ import path from 'path';
 import { lstat, readdir, realpath } from 'fs/promises';
 import { execa } from 'execa';
 import camelcaseKeys from 'camelcase-keys';
+import { NEXTCLOUD_DATA_ROOT, NEXTCLOUD_USER_FILES } from '../../utils/nextcloud.js';
+import { isBrowsable, isCleanFolder, resolveTarget, resolveSnapshotRoot } from '../../utils/snapshot_paths.js';
 
-const DATASET = 'messier/apps/nextcloud';
-const MOUNTPOINT = '/messier/apps/nextcloud';
-const DATA_ROOT = '/data';
-const USER_FILES = 'files';
-const GROUP_FOLDERS = '__groupfolders';
-const SYSTEM_FOLDERS = ['files_external'];
-const SYSTEM_FOLDER_PREFIX = 'appdata_';
 const STAT_CONCURRENCY = 64;
 const STATES = ['deleted', 'modified', 'renamed', 'moved'];
 const CHANGES_LIMIT = 500;
-const FOLDER_DATASET_PATTERN = /^messier\/folders\/[^/\0]+$/;
-
-const isUserFolder = (name) => {
-	return name !== GROUP_FOLDERS && !name.startsWith(SYSTEM_FOLDER_PREFIX) && !SYSTEM_FOLDERS.includes(name);
-};
-
-const resolveTarget = (dataset) => {
-	if (dataset === undefined || dataset === null || dataset === '') {
-		return { dataset: DATASET, mountpoint: MOUNTPOINT, isNextcloud: true };
-	}
-
-	const name = String(dataset);
-	if (!FOLDER_DATASET_PATTERN.test(name) || ['.', '..'].includes(name.split('/')[2])) {
-		throw new Error('Invalid folder.');
-	}
-
-	return { dataset: name, mountpoint: `/${name}`, isNextcloud: false };
-};
-
-const isBrowsable = (target, relPath) => {
-	if (!target.isNextcloud) {
-		return (relPath === '' || relPath.startsWith('/'));
-	}
-
-	if (!relPath.startsWith(`${DATA_ROOT}/`)) {
-		return false;
-	}
-
-	const [top, sub] = relPath.slice(DATA_ROOT.length + 1).split('/');
-	return isUserFolder(top) && sub === USER_FILES;
-};
 
 const byName = (a, b) => {
 	return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
 };
 
-const resolveSnapshot = async (target, snapshot) => {
-	if (typeof snapshot !== 'string' || !snapshot || snapshot.includes('/') || snapshot.includes('\0') || ['.', '..'].includes(snapshot)) {
-		throw new Error('Invalid snapshot.');
-	}
-
-	try {
-		return await realpath(`${target.mountpoint}/.zfs/snapshot/${snapshot}`);
-	} catch (error) {
-		throw new Error('The snapshot no longer exists.');
-	}
-};
-
 const resolveFolder = async (target, root, relPath) => {
-	if (typeof relPath !== 'string' || relPath.includes('\0') || (relPath !== '' && (path.posix.normalize(relPath) !== relPath || relPath.endsWith('/'))) || !isBrowsable(target, relPath)) {
+	if (!isCleanFolder(relPath) || !isBrowsable(target, relPath)) {
 		throw new Error('Invalid folder.');
 	}
 
@@ -104,7 +56,7 @@ const summarize = async (target, snapshot, relPath) => {
 const listUsers = async (root) => {
 	let entries;
 	try {
-		entries = await readdir(`${root}${DATA_ROOT}`, { withFileTypes: true });
+		entries = await readdir(`${root}${NEXTCLOUD_DATA_ROOT}`, { withFileTypes: true });
 	} catch (error) {
 		return [];
 	}
@@ -112,7 +64,7 @@ const listUsers = async (root) => {
 	const target = resolveTarget();
 	const users = [];
 	for (const entry of entries) {
-		const relPath = `${DATA_ROOT}/${entry.name}/${USER_FILES}`;
+		const relPath = `${NEXTCLOUD_DATA_ROOT}/${entry.name}/${NEXTCLOUD_USER_FILES}`;
 		if (!entry.isDirectory() || !isBrowsable(target, relPath)) {
 			continue;
 		}
@@ -146,7 +98,7 @@ const describeFiles = async (folder, relPath, names) => {
 
 const browse = async (config = {}) => {
 	const target = resolveTarget(config.dataset);
-	const root = await resolveSnapshot(target, config.snapshot);
+	const root = await resolveSnapshotRoot(target, config.snapshot);
 	if (!config.path && target.isNextcloud) {
 		return { status: 'succeeded', isIndexed: true, isDeleted: false, movedTo: null, folders: await listUsers(root), files: [] };
 	}
@@ -199,7 +151,7 @@ const describeChange = async (root, folder, change) => {
 
 const changes = async (config = {}) => {
 	const target = resolveTarget(config.dataset);
-	const root = await resolveSnapshot(target, config.snapshot);
+	const root = await resolveSnapshotRoot(target, config.snapshot);
 	const relPath = config.path || '';
 	await resolveFolder(target, root, relPath);
 
