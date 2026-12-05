@@ -49,11 +49,48 @@ if ! ischroot; then
 	fi
 fi
 
+move_item_orders() {
+	local virgo_database="$1"
+	local node_database="$2"
+	local schema
+	if [ -z "$(sqlite3 "$virgo_database" "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ItemOrders';")" ]; then
+		return
+	fi
+
+	echo "Moving the dashboard order from $virgo_database to $node_database..."
+	rm -f "$virgo_database".tmp* "$node_database".tmp*
+	if ! sqlite3 "$virgo_database" "PRAGMA wal_checkpoint(TRUNCATE);" > /dev/null \
+		|| ! sqlite3 "$node_database" "PRAGMA wal_checkpoint(TRUNCATE);" > /dev/null \
+		|| ! schema=$(sqlite3 "$virgo_database" ".schema ItemOrders") \
+		|| ! sqlite3 "$virgo_database" ".backup '$virgo_database.tmp'" \
+		|| ! sqlite3 "$node_database" ".backup '$node_database.tmp'" \
+		|| ! sqlite3 "$node_database.tmp" "DROP TABLE IF EXISTS ItemOrders; $schema ATTACH '$virgo_database.tmp' AS source; INSERT INTO ItemOrders SELECT * FROM source.ItemOrders; DETACH source; VACUUM; PRAGMA journal_mode = DELETE;" > /dev/null \
+		|| ! sqlite3 "$virgo_database.tmp" "DROP TABLE ItemOrders; VACUUM; PRAGMA journal_mode = DELETE;" > /dev/null; then
+		rm -f "$virgo_database".tmp* "$node_database".tmp*
+		echo "Failed to move the dashboard order to $node_database." >&2
+		exit 1
+	fi
+
+	chown --reference="$virgo_database" "$virgo_database.tmp"
+	chmod --reference="$virgo_database" "$virgo_database.tmp"
+	chown --reference="$node_database" "$node_database.tmp"
+	chmod --reference="$node_database" "$node_database.tmp"
+	mv "$node_database.tmp" "$node_database"
+	mv "$virgo_database.tmp" "$virgo_database"
+	rm -f "$virgo_database-wal" "$virgo_database-shm" "$node_database-wal" "$node_database-shm" "$virgo_database".tmp* "$node_database".tmp*
+	echo "Moved the dashboard order to $node_database."
+}
+
 split_database() {
 	local config_dir="/messier/.config"
 	local virgo_database="$config_dir/virgo.db"
 	local node_database="$config_dir/node.db"
-	if [ ! -f "$virgo_database" ] || [ -f "$node_database" ]; then
+	if [ ! -f "$virgo_database" ]; then
+		return
+	fi
+
+	if [ -f "$node_database" ]; then
+		move_item_orders "$virgo_database" "$node_database"
 		return
 	fi
 
@@ -62,8 +99,8 @@ split_database() {
 	if ! sqlite3 "$virgo_database" "PRAGMA wal_checkpoint(TRUNCATE);" > /dev/null \
 		|| ! sqlite3 "$virgo_database" ".backup '$node_database.tmp'" \
 		|| ! sqlite3 "$virgo_database" ".backup '$virgo_database.tmp'" \
-		|| ! sqlite3 "$node_database.tmp" "DROP TABLE IF EXISTS Applications; DROP TABLE IF EXISTS Shortcuts; DROP TABLE IF EXISTS ItemOrders; VACUUM; PRAGMA journal_mode = DELETE;" > /dev/null \
-		|| ! sqlite3 "$virgo_database.tmp" "DROP TABLE IF EXISTS Configurations; DROP TABLE IF EXISTS Sessions; VACUUM; PRAGMA journal_mode = DELETE;" > /dev/null; then
+		|| ! sqlite3 "$node_database.tmp" "DROP TABLE IF EXISTS Applications; DROP TABLE IF EXISTS Shortcuts; VACUUM; PRAGMA journal_mode = DELETE;" > /dev/null \
+		|| ! sqlite3 "$virgo_database.tmp" "DROP TABLE IF EXISTS Configurations; DROP TABLE IF EXISTS Sessions; DROP TABLE IF EXISTS ItemOrders; VACUUM; PRAGMA journal_mode = DELETE;" > /dev/null; then
 		rm -f "$virgo_database".tmp* "$node_database".tmp*
 		echo "Failed to split $virgo_database." >&2
 		exit 1

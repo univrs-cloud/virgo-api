@@ -356,7 +356,7 @@ class DataService {
 	}
 
 	static async setItemOrder(itemId, type, order) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -374,7 +374,7 @@ class DataService {
 	}
 
 	static async deleteItemOrder(itemId, type) {
-		if (!await database.ensureOpen()) {
+		if (!await nodeDatabase.ensureOpen()) {
 			return false;
 		}
 
@@ -393,32 +393,24 @@ class DataService {
 	}
 
 	static async getConfigured() {
-		if (!await database.ensureOpen()) {
+		if (!await database.ensureOpen() || !await nodeDatabase.ensureOpen()) {
 			return [];
 		}
 
 		try {
-			const applications = await Application.findAll({
-				include: [{
-					model: ItemOrder,
-					required: false,
-					where: { type: 'app' }
-				}]
-			});
-			const shortcuts = await Shortcut.findAll({
-				include: [{
-					model: ItemOrder,
-					required: false,
-					where: { type: 'shortcut' }
-				}]
-			});
+			const applications = await Application.findAll();
+			const shortcuts = await Shortcut.findAll();
+			const orders = await ItemOrder.findAll({ raw: true });
+			const orderOf = (type, itemId) => {
+				return orders.find((entry) => { return entry.type === type && entry.itemId === itemId; })?.order ?? null;
+			};
 			const appEntries = applications.map((app) => {
-				const { ItemOrder, ...data } = app.get({ plain: true });
-				return { ...data, type: 'app', order: ItemOrder?.order ?? null };
+				const data = app.get({ plain: true });
+				return { ...data, type: 'app', order: orderOf('app', data.id) };
 			});
 			const shortcutEntries = shortcuts.map((shortcut) => {
-				const { ItemOrder, ...data } = shortcut.get({ plain: true });
-				return { ...data, type: 'shortcut', order: ItemOrder?.order ?? null };
+				const data = shortcut.get({ plain: true });
+				return { ...data, type: 'shortcut', order: orderOf('shortcut', data.id) };
 			});
 			const enrichedShortcutEntries = await traefikConfig.enrichShortcuts(shortcutEntries);
 			return [...appEntries, ...enrichedShortcutEntries];
@@ -429,28 +421,18 @@ class DataService {
 	}
 
 	static async getNextOrderForCategory(category) {
-		if (!await database.ensureOpen()) {
+		if (!await database.ensureOpen() || !await nodeDatabase.ensureOpen()) {
 			return 1;
 		}
 
 		try {
-			const appOrderEntries = await ItemOrder.findAll({
-				include: [{
-					model: Application,
-					where: { category },
-					attributes: []
-				}],
-				attributes: ['order']
-			});
-			const shortcutOrderEntries = await ItemOrder.findAll({
-				include: [{
-					model: Shortcut,
-					where: { category },
-					attributes: []
-				}],
-				attributes: ['order']
-			});
-			const allOrders = [...appOrderEntries, ...shortcutOrderEntries].map(entry => entry.order);
+			const applications = await Application.findAll({ where: { category }, attributes: ['id'], raw: true });
+			const shortcuts = await Shortcut.findAll({ where: { category }, attributes: ['id'], raw: true });
+			const orders = await ItemOrder.findAll({ raw: true });
+			const allOrders = orders.filter((entry) => {
+				return (entry.type === 'app' && applications.some((app) => { return app.id === entry.itemId; }))
+					|| (entry.type === 'shortcut' && shortcuts.some((shortcut) => { return shortcut.id === entry.itemId; }));
+			}).map((entry) => { return entry.order; });
 			const maxOrder = allOrders.length > 0 ? Math.max(...allOrders) : 0;
 			return maxOrder + 1;
 		} catch (error) {
