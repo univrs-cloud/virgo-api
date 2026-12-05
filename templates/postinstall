@@ -103,6 +103,18 @@ disable_mptcp() {
 	echo "Wrote $sysctl_file."
 }
 
+disable_bond_ipv6() {
+	local connection="bond0"
+	local method
+	method=$(nmcli -g ipv6.method connection show "$connection" 2>/dev/null)
+	if [ -z "$method" ] || [ "$method" = "disabled" ]; then
+		return
+	fi
+
+	nmcli connection modify "$connection" ipv6.method disabled
+	echo "Disabled IPv6 on $connection from the next boot."
+}
+
 install_avahi_interfaces() {
 	install -v -m 755 "$app_dir/systemd/avahi-allow-interfaces" /usr/local/sbin/avahi-allow-interfaces
 	install -v -m 644 "$app_dir/systemd/avahi-allow-interfaces.service" /lib/systemd/system/avahi-allow-interfaces.service
@@ -155,6 +167,7 @@ if ! ischroot; then
 	exclude_virtual_ip_from_mdns
 	configure_nonlocal_bind
 	disable_mptcp
+	disable_bond_ipv6
 	install_avahi_interfaces
 	install_mdns_dispatcher
 	configure_gateway_wait

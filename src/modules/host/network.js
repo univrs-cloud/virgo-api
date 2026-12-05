@@ -242,7 +242,7 @@ const createBondConnection = async (primaryInterface) => {
 
 const updateBondConnection = async (config, primaryInterface) => {
 	await execa('nmcli', ['connection', 'modify', BOND_NAME, 'bond.options', getBondOptions(primaryInterface)]);
-	const args = ['connection', 'modify', BOND_NAME, 'connection.autoconnect-slaves', 'yes', 'ipv4.method', config.method];
+	const args = ['connection', 'modify', BOND_NAME, 'connection.autoconnect-slaves', 'yes', 'ipv4.method', config.method, 'ipv6.method', 'disabled'];
 	if (config.method === 'manual') {
 		const dnsServers = normalizeDnsServers(config.dnsServers);
 		args.push('ipv4.addresses', `${config.ipAddress}/${config.netmask}`);
