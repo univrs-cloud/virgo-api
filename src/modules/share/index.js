@@ -6,6 +6,7 @@ import ini from 'ini';
 import BaseModule from '../base.js';
 import BackupDisk from '../../utils/backup_disk.js';
 import * as sanoid from '../../utils/sanoid.js';
+import { SHARES_CONFIG_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('share');
@@ -13,12 +14,13 @@ const log = createLog('share');
 class ShareModule extends BaseModule {
 	#configurationFiles = [
 		'/etc/samba/smb.conf',
-		'/messier/.shares'
+		SHARES_CONFIG_DIR
 	];
-	#foldersConf = '/messier/.shares/folders.conf';
-	#backupDisksConf = '/messier/.shares/time_capsule.conf';
-	#foldersDataset = 'messier/folders';
-	#backupDisksDataset = 'messier/time_capsule';
+	#foldersConf = `${SHARES_CONFIG_DIR}/folders.conf`;
+	#backupDisksConf = `${SHARES_CONFIG_DIR}/time_capsule.conf`;
+	#foldersDataset = FOLDERS_DATASET;
+	#backupDisksDataset = BACKUP_DISKS_DATASET;
+	#shareLabels = { folder: 'Folder', backupDisk: 'Backup disk' };
 	constructor() {
 		super('share');
 
@@ -53,6 +55,10 @@ class ShareModule extends BaseModule {
 
 	get foldersDataset() {
 		return this.#foldersDataset;
+	}
+
+	get shareLabels() {
+		return this.#shareLabels;
 	}
 
 	get backupDisksDataset() {

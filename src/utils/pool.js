@@ -1,0 +1,34 @@
+const POOL_NAME = 'messier';
+const POOL_DIR = `/${POOL_NAME}`;
+const POOL_SETTINGS_DIR = `${POOL_DIR}/.config`;
+const SHARES_CONFIG_DIR = `${POOL_DIR}/.shares`;
+const APPS_DATASET = `${POOL_NAME}/apps`;
+const APPS_DIR = `/${APPS_DATASET}`;
+const FOLDERS_DATASET = `${POOL_NAME}/folders`;
+const FOLDERS_DIR = `/${FOLDERS_DATASET}`;
+const FOLDER_DATASET_PATTERN = new RegExp(`^${FOLDERS_DATASET}/[^/\\0]+$`);
+const BACKUP_DISKS_DATASET = `${POOL_NAME}/time_capsule`;
+const BACKUP_DISKS_DIR = '/time_capsule';
+const CONFIG_ASSETS_DIR = `${POOL_SETTINGS_DIR}/assets/img`;
+const TRAEFIK_DIR = `${APPS_DIR}/traefik`;
+const IMAGES_PROPERTY = 'univrs:images';
+const SCOPE_PROPERTY = 'univrs:scope';
+const NODE_SCOPE = 'node';
+
+export {
+	POOL_NAME,
+	POOL_SETTINGS_DIR,
+	SHARES_CONFIG_DIR,
+	APPS_DATASET,
+	APPS_DIR,
+	FOLDERS_DATASET,
+	FOLDERS_DIR,
+	FOLDER_DATASET_PATTERN,
+	BACKUP_DISKS_DATASET,
+	BACKUP_DISKS_DIR,
+	CONFIG_ASSETS_DIR,
+	TRAEFIK_DIR,
+	IMAGES_PROPERTY,
+	SCOPE_PROPERTY,
+	NODE_SCOPE
+};

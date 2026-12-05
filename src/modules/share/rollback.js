@@ -2,19 +2,14 @@ import fs from 'fs';
 import { execa } from 'execa';
 import ini from 'ini';
 
-const LABELS = {
-	folder: 'Folder',
-	backupDisk: 'Backup disk'
-};
-
 const rollbackShare = async (job, module) => {
 	const { config } = job.data;
 	const { type, name } = config;
-	if (!Object.hasOwn(LABELS, type)) {
-		throw new Error(`Share type is required and must be one of: ${Object.keys(LABELS).join(', ')}.`);
+	if (!Object.hasOwn(module.shareLabels, type)) {
+		throw new Error(`Share type is required and must be one of: ${Object.keys(module.shareLabels).join(', ')}.`);
 	}
 
-	const label = LABELS[type];
+	const label = module.shareLabels[type];
 	const shareConfigFile = (type === 'folder' ? await module.findFolderShareConfigFile(name) : module.backupDisksConf);
 	if (shareConfigFile === null) {
 		throw new Error(`${label} "${name}" not found in config.`);

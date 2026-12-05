@@ -2,15 +2,13 @@ import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
 import * as discovery from './discovery.js';
 import * as sanoid from '../../utils/sanoid.js';
-import { holdsAddress } from '../../utils/network.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET, SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:snapshot_rules');
 
-const REPLICATED_PARENTS = ['messier/apps', 'messier/folders', 'messier/time_capsule'];
-const SCOPE_PROPERTY = 'univrs:scope';
-const NODE_SCOPE = 'node';
-const MODES = ['enabled', 'paused', 'disabled'];
+const REPLICATED_PARENTS = [APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET];
 
 let hostModule = null;
 let syncing = false;
@@ -54,11 +52,6 @@ const deleteRule = async (job, module) => {
 	await sanoid.deleteRule(name);
 	announceChange(module);
 	return `Snapshot rule ${name} deleted.`;
-};
-
-const holdsVirtualIp = async () => {
-	const { virtualIp } = await DataService.getConfiguration();
-	return Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
 };
 
 const listReplicatedDatasets = async () => {
@@ -125,7 +118,7 @@ const sync = async () => {
 const applyPolicies = async (policies) => {
 	const replicated = await listReplicatedDatasets();
 	for (const policy of policies) {
-		if (!replicated.includes(policy?.dataset) || !MODES.includes(policy.mode)) {
+		if (!replicated.includes(policy?.dataset) || !sanoid.MODES.includes(policy.mode)) {
 			continue;
 		}
 

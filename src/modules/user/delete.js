@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
+import { OWNER_UID } from '../../utils/owner.js';
 
 const linuxUser = linuxSysUser.promise();
 const deleteUser = async (job, module) => {
@@ -11,7 +12,7 @@ const deleteUser = async (job, module) => {
 		throw new Error(`User ${config.username} not found.`);
 	}
 
-	if (user.uid === 1000) {
+	if (user.uid === OWNER_UID) {
 		throw new Error(`Owner cannot be deleted.`);
 	}
 

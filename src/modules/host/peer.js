@@ -12,9 +12,11 @@ import DataService from '../../database/data_service.js';
 import * as nodeDatabase from '../../database/node.js';
 import * as socket from '../../socket.js';
 import * as discovery from './discovery.js';
-import { getOwnAddress, holdsAddress } from '../../utils/network.js';
+import { getOwnAddress } from '../../utils/network.js';
 import { getNodeId, isNodeId } from '../../utils/node_id.js';
 import docker from '../../utils/docker_client.js';
+import { APPS_DIR, TRAEFIK_DIR } from '../../utils/pool.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
 import { createLog } from '../../utils/log.js';
 import * as setup from '../../utils/setup_state.js';
 
@@ -31,9 +33,9 @@ const KEY_PATTERN = /^[0-9a-f]{64}$/;
 const NONCE_PATTERN = /^[0-9a-f]{32}$/;
 const LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 const VERSION_PATTERN = /^[0-9a-z.+-]{1,32}$/i;
-const TRAEFIK_CONFIG_PATH = '/messier/apps/traefik/config';
+const TRAEFIK_CONFIG_PATH = `${TRAEFIK_DIR}/config`;
 const PEER_ROUTE_PREFIX = 'peer.';
-const PIHOLE_DNSMASQ_PATH = '/messier/apps/pihole/dnsmasq.d';
+const PIHOLE_DNSMASQ_PATH = `${APPS_DIR}/pihole/dnsmasq.d`;
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
 const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'external:link', 'external:forget'];
@@ -1087,11 +1089,6 @@ const pairOnce = (nodeId, address, adopting = false) => {
 	}
 
 	return pairing.get(nodeId);
-};
-
-const holdsVirtualIp = async () => {
-	const virtualIp = await virtualIpConfiguration();
-	return Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
 };
 
 const link = async (first, second) => {

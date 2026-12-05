@@ -1,6 +1,7 @@
 import fs from 'fs';
 import ini from 'ini';
 import { execa } from 'execa';
+import { BACKUP_DISKS_DIR } from '../../utils/pool.js';
 
 const updateFolder = async (job, module) => {
 	const { config } = job.data;
@@ -62,7 +63,7 @@ const updateBackupDisk = async (job, module) => {
 		throw new Error(`Backup disk "${name}" has no path.`);
 	}
 
-	const path = (share.path.startsWith('/time_capsule/') ? share.path : null);
+	const path = (share.path.startsWith(`${BACKUP_DISKS_DIR}/`) ? share.path : null);
 	const dataset = await module.pathToZfsDataset(path);
 	if (dataset === null) {
 		throw new Error(`No dataset found for mountpoint "${share.path}".`);

@@ -3,6 +3,9 @@ import path from 'path';
 import ini from 'ini';
 import { execa } from 'execa';
 import * as sanoid from '../../utils/sanoid.js';
+import { FOLDERS_DIR } from '../../utils/pool.js';
+import { NEXTCLOUD_DATA_DIR } from '../../utils/nextcloud.js';
+import { OWNER_NAME, OWNER_GROUP } from '../../utils/owner.js';
 
 const slug = (comment) => {
 	return (comment || '').toLowerCase().trim().replace(/\s+/g, '_');
@@ -27,7 +30,7 @@ const createFolder = async (job, module) => {
 		if (datasetExists !== 0) {
 			await execa('zfs', ['create', '-o', `refquota=${refquota}`, dataset]);
 		}
-		sharePath = `/messier/folders/${slug(comment)}`;
+		sharePath = `${FOLDERS_DIR}/${slug(comment)}`;
 		if (snapshots === false) {
 			try {
 				await sanoid.setMode(dataset, 'disabled');
@@ -66,8 +69,8 @@ const createFolder = async (job, module) => {
 		'guest ok': (validUsers.length === 0 ? 'yes' : 'no'),
 		'create mask': '0775',
 		'directory mask': '0755',
-		'force user': (nextcloudPath ? 'voyager' : 'root'),
-		...(nextcloudPath ? { 'force group': 'users' } : {}),
+		'force user': (nextcloudPath ? OWNER_NAME : 'root'),
+		...(nextcloudPath ? { 'force group': OWNER_GROUP } : {}),
 		'valid users': validUsers.join(' ')
 	};
 	const dir = path.dirname(module.foldersConf);
@@ -87,8 +90,7 @@ const createFolder = async (job, module) => {
 	return `Folder ${comment} created.`;
 
 	function isNextcloudCustomPath(pathToCheck) {
-		const NEXTCLOUD_DATA_PATH_PREFIX = '/messier/apps/nextcloud/data/';
-		return typeof pathToCheck === 'string' && pathToCheck.startsWith(NEXTCLOUD_DATA_PATH_PREFIX);
+		return typeof pathToCheck === 'string' && pathToCheck.startsWith(`${NEXTCLOUD_DATA_DIR}/`);
 	}
 };
 

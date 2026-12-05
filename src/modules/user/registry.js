@@ -4,18 +4,16 @@ import path from 'path';
 import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
-import DataService from '../../database/data_service.js';
-import { holdsAddress } from '../../utils/network.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { POOL_NAME, POOL_SETTINGS_DIR } from '../../utils/pool.js';
+import { OWNER_UID } from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user:registry');
 
 const linuxUser = linuxSysUser.promise();
-const POOL_NAME = 'messier';
-const CONFIG_PATH = `/${POOL_NAME}/.config`;
-const USERS_PATH = path.join(CONFIG_PATH, 'users.json');
+const USERS_PATH = path.join(POOL_SETTINGS_DIR, 'users.json');
 const SHADOW_PATH = '/etc/shadow';
-const OWNER_UID = 1000;
 const MAX_UID = 10000;
 const SAMBA_PASSWORD_PATTERN = /^[0-9a-f]{32}$/i;
 const NOLOGIN_SHELL = '/usr/sbin/nologin';
@@ -83,7 +81,7 @@ const buildUserRecords = async (module) => {
 };
 
 const writeUsersFile = async (module) => {
-	await fs.mkdir(CONFIG_PATH, { recursive: true, mode: 0o700 });
+	await fs.mkdir(POOL_SETTINGS_DIR, { recursive: true, mode: 0o700 });
 	const temporary = `${USERS_PATH}.tmp`;
 	await fs.writeFile(temporary, `${JSON.stringify(await buildUserRecords(module), null, '\t')}\n`, { encoding: 'utf8', mode: 0o600 });
 	await fs.rename(temporary, USERS_PATH);
@@ -99,11 +97,6 @@ const updateUsersFile = async (module) => {
 	} catch (error) {
 		log.error('Could not write the users file:', error);
 	}
-};
-
-const holdsVirtualIp = async () => {
-	const { virtualIp } = await DataService.getConfiguration();
-	return Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
 };
 
 const readUsersFile = async () => {

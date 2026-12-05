@@ -1,11 +1,9 @@
 import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
+import { SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:scope');
-
-const SCOPE_PROPERTY = 'univrs:scope';
-const NODE_SCOPE = 'node';
 
 let marking = Promise.resolve();
 

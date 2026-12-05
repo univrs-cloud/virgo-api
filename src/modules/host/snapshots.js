@@ -1,12 +1,13 @@
 import { execa } from 'execa';
 import camelcaseKeys from 'camelcase-keys';
+import { IMAGES_PROPERTY } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:snapshots');
 
 const getSnapshots = async (module) => {
 	try {
-		const { stdout: zfsList } = await execa('zfs', ['list', '-t', 'snapshot', '-r', '-o', 'name,used,avail,refer,mountpoint,univrs:images', '-j', '--json-int']);
+		const { stdout: zfsList } = await execa('zfs', ['list', '-t', 'snapshot', '-r', '-o', `name,used,avail,refer,mountpoint,${IMAGES_PROPERTY}`, '-j', '--json-int']);
 		const datasets = JSON.parse(zfsList || '{}')?.datasets || {};
 		const snapshots = camelcaseKeys(datasets, { deep: true });
 		module.setState('snapshots', snapshots);

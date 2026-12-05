@@ -1,4 +1,5 @@
 import { execa } from 'execa';
+import { OWNER_UID } from '../../utils/owner.js';
 
 const lockUser = async (job, module) => {
 	const { config } = job.data;
@@ -7,7 +8,7 @@ const lockUser = async (job, module) => {
 		throw new Error(`User ${config.username} not found.`);
 	}
 
-	if (user.uid === 1000) {
+	if (user.uid === OWNER_UID) {
 		throw new Error(`Owner cannot be locked.`);
 	}
 

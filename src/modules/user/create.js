@@ -4,6 +4,7 @@ import * as yaml from 'js-yaml';
 import bcrypt from 'bcryptjs';
 import linuxSysUser from 'linux-sys-user';
 import validator from 'validator';
+import { OWNER_UID } from '../../utils/owner.js';
 
 const linuxUser = linuxSysUser.promise();
 const createUser = async (job, module) => {
@@ -22,7 +23,7 @@ const createUser = async (job, module) => {
 	}
 
 	const authenticatedUser = module.toArray(module.getState('users')).find((user) => { return user.username === job.data.username; });
-	if (authenticatedUser?.uid !== 1000 && config.role === 'admin') {
+	if (authenticatedUser?.uid !== OWNER_UID && config.role === 'admin') {
 		config.role = '';
 	}
 

@@ -2,12 +2,12 @@ import pty from 'node-pty';
 import linuxSysUser from 'linux-sys-user';
 import * as proxyCredential from '../../utils/proxy_credential.js';
 import { isLoopbackAddress } from '../../utils/private_address.js';
+import { OWNER_UID } from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:terminal');
 
 const linuxUser = linuxSysUser.promise();
-const OWNER_UID = 1000;
 const OUTPUT_IDLE_MS = 10;
 const OUTPUT_MAX_WAIT_MS = 50;
 const DEFAULT_COLS = 80;

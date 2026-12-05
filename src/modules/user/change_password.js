@@ -3,6 +3,7 @@ import * as yaml from 'js-yaml';
 import bcrypt from 'bcryptjs';
 import linuxSysUser from 'linux-sys-user';
 import * as setup from '../../utils/setup_state.js';
+import { OWNER_UID } from '../../utils/owner.js';
 
 const linuxUser = linuxSysUser.promise();
 const isSelfOrAdmin = (socket, config) => {
@@ -29,7 +30,7 @@ const changePassword = async (job, module) => {
 			throw new Error(`User ${job.data.username} not found.`);
 		}
 
-		if (authenticatedUser.uid !== user.uid && user.uid === 1000) {
+		if (authenticatedUser.uid !== user.uid && user.uid === OWNER_UID) {
 			throw new Error(`Only the owner can change his own password.`);
 		}
 	}

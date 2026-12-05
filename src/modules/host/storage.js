@@ -4,20 +4,20 @@ import * as database from '../../database/index.js';
 import * as nodeDatabase from '../../database/node.js';
 import DataService from '../../database/data_service.js';
 import { getTopology, getVdevArguments } from '../../utils/topology.js';
+import { POOL_NAME, POOL_SETTINGS_DIR, SHARES_CONFIG_DIR, APPS_DATASET, APPS_DIR, CONFIG_ASSETS_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET, BACKUP_DISKS_DIR } from '../../utils/pool.js';
+import { OWNER_NAME, OWNER_GROUP } from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:storage');
 
-// The node's pool. Nothing else may be created or imported under this node's name.
-const POOL_NAME = 'messier';
 const POOL_OPTIONS = ['-o', 'ashift=13', '-o', 'autotrim=on', '-o', 'autoexpand=on', '-O', 'compression=lz4', '-O', 'atime=off'];
 // Parents before children: a dataset cannot be created under one that does not exist yet.
 const DATASETS = [
 	{ name: `${POOL_NAME}/docker`, options: ['-o', 'mountpoint=/var/lib/docker'] },
 	{ name: `${POOL_NAME}/containerd`, options: ['-o', 'mountpoint=/var/lib/containerd'] },
-	{ name: `${POOL_NAME}/apps`, options: [] },
-	{ name: `${POOL_NAME}/folders`, options: [] },
-	{ name: `${POOL_NAME}/time_capsule`, options: ['-o', 'mountpoint=/time_capsule'] },
+	{ name: APPS_DATASET, options: [] },
+	{ name: FOLDERS_DATASET, options: [] },
+	{ name: BACKUP_DISKS_DATASET, options: ['-o', `mountpoint=${BACKUP_DISKS_DIR}`] },
 	{ name: `${POOL_NAME}/downloads`, options: [] }
 ];
 // Stop order; starting walks it backwards so containerd is up before docker wants it.
@@ -28,10 +28,8 @@ const DOCKER_DATA = [
 	{ path: '/var/lib/containerd', backup: '/var/lib/containerd.orig', dataset: `${POOL_NAME}/containerd` }
 ];
 const DOCKER_NETWORK = ['--driver=bridge', '--subnet=172.30.0.0/16', '--ip-range=172.30.10.0/24', '--gateway=172.30.0.1', 'virgo'];
-const SHARES_DIR = `/${POOL_NAME}/.shares`;
-const CONFIG_DIR = `/${POOL_NAME}/.config`;
 const SHARE_FILES = ['downloads.conf', 'folders.conf', 'time_capsule.conf'];
-const OWNER = 'voyager:users';
+const OWNER = `${OWNER_NAME}:${OWNER_GROUP}`;
 
 let scanning = null;
 
@@ -259,28 +257,28 @@ const createDockerNetwork = async () => {
 };
 
 const createDirectories = async () => {
-	for (const directory of [SHARES_DIR, CONFIG_DIR, `${CONFIG_DIR}/assets/img/apps`, `${CONFIG_DIR}/assets/img/shortcuts`]) {
+	for (const directory of [SHARES_CONFIG_DIR, POOL_SETTINGS_DIR, `${CONFIG_ASSETS_DIR}/apps`, `${CONFIG_ASSETS_DIR}/shortcuts`]) {
 		await fs.mkdir(directory, { recursive: true });
 	}
 
-	const allConf = `${SHARES_DIR}/all.conf`;
+	const allConf = `${SHARES_CONFIG_DIR}/all.conf`;
 	if (!await exists(allConf)) {
-		await fs.writeFile(allConf, `${SHARE_FILES.map((name) => { return `include = ${SHARES_DIR}/${name}`; }).join('\n')}\n`, 'utf8');
+		await fs.writeFile(allConf, `${SHARE_FILES.map((name) => { return `include = ${SHARES_CONFIG_DIR}/${name}`; }).join('\n')}\n`, 'utf8');
 	}
 
 	for (const name of SHARE_FILES) {
-		const file = `${SHARES_DIR}/${name}`;
+		const file = `${SHARES_CONFIG_DIR}/${name}`;
 		if (!await exists(file)) {
 			await fs.writeFile(file, '', 'utf8');
 		}
 	}
 
 	await execa('chown', [OWNER, '/downloads'], { reject: false });
-	for (const directory of [`/${POOL_NAME}/apps`, SHARES_DIR, CONFIG_DIR]) {
+	for (const directory of [APPS_DIR, SHARES_CONFIG_DIR, POOL_SETTINGS_DIR]) {
 		await execa('chown', ['-R', OWNER, directory], { reject: false });
 	}
 
-	await fs.chmod(CONFIG_DIR, 0o700);
+	await fs.chmod(POOL_SETTINGS_DIR, 0o700);
 };
 
 /** Everything the pool needs before anything can be installed on it. Each part checks its own work

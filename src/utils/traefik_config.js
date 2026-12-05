@@ -1,12 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import * as yaml from 'js-yaml';
+import { TRAEFIK_DIR } from './pool.js';
 import { createLog } from './log.js';
 
 const log = createLog('traefik_config');
 
-const TRAEFIK_CONFIG_PATH = '/messier/apps/traefik/config';
-const TRAEFIK_ENV_PATH = '/messier/apps/traefik/.docker/.env';
+const TRAEFIK_CONFIG_PATH = `${TRAEFIK_DIR}/config`;
+const TRAEFIK_ENV_PATH = `${TRAEFIK_DIR}/.docker/.env`;
 const IGNORED_FILES = ['traefik.yml', 'local-service.yml'];
 const DISABLED_EXTENSION = '.disabled';
 

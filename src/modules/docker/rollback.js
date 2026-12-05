@@ -6,11 +6,11 @@ import * as yaml from 'js-yaml';
 import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
+import { IMAGES_PROPERTY } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:rollback');
 
-const IMAGES_PROPERTY = 'univrs:images';
 const OVERRIDE_FILE = 'docker-compose.override.yml';
 const MANIFEST_ACCEPT = [
 	'application/vnd.docker.distribution.manifest.list.v2+json',

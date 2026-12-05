@@ -3,6 +3,8 @@ import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
 import BaseModule from '../base.js';
+import { OWNER_UID } from '../../utils/owner.js';
+import { APPS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user');
@@ -19,7 +21,7 @@ const roleOf = (socket) => {
 };
 
 class UserModule extends BaseModule {
-	#autheliaUsersFile = '/messier/apps/authelia/config/users.yml';
+	#autheliaUsersFile = `${APPS_DIR}/authelia/config/users.yml`;
 	#cost = 12;
 
 	constructor() {
@@ -112,7 +114,7 @@ class UserModule extends BaseModule {
 					return user.uid >= 1000 && user.uid <= 10000;
 				})
 				.map((user) => {
-					user.isOwner = (user.uid === 1000);
+					user.isOwner = (user.uid === OWNER_UID);
 					user.isDisabled = false;
 					user.groups = groups.filter((group) => { return group.gid === user.gid });
 					user.email = null;

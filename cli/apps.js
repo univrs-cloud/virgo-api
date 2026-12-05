@@ -6,9 +6,7 @@ import config from '../config.js';
 import docker from '../src/utils/docker_client.js';
 import DataService from '../src/database/data_service.js';
 import { getQueueName } from '../src/queues.js';
-
-const APPS_DATASET = 'messier/apps';
-const IMAGES_PROPERTY = 'univrs:images';
+import { APPS_DATASET, IMAGES_PROPERTY } from '../src/utils/pool.js';
 
 const getHostFQDN = () => {
 	try {

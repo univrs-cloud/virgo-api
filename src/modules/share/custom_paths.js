@@ -1,18 +1,15 @@
 import fs from 'fs';
 import path from 'path';
+import { NEXTCLOUD_DATA_DIR, NEXTCLOUD_USER_FILES, NEXTCLOUD_GROUP_FOLDERS, NEXTCLOUD_SYSTEM_FOLDERS, NEXTCLOUD_APP_DATA_FOLDER_PREFIX } from '../../utils/nextcloud.js';
 
 const getNextcloudPaths = () => {
-	const DATA = '/messier/apps/nextcloud/data';
-	const GROUP_FOLDERS = '__groupfolders';
-	const SKIP_ENTRIES = ['files_external'];
-
 	const isInternal = (name) => {
-		return name.startsWith('appdata_') || name.startsWith('.') || SKIP_ENTRIES.includes(name);
+		return name.startsWith(NEXTCLOUD_APP_DATA_FOLDER_PREFIX) || name.startsWith('.') || NEXTCLOUD_SYSTEM_FOLDERS.includes(name);
 	};
 
 	let entries;
 	try {
-		entries = fs.readdirSync(DATA, { withFileTypes: true });
+		entries = fs.readdirSync(NEXTCLOUD_DATA_DIR, { withFileTypes: true });
 	} catch {
 		return [];
 	}
@@ -28,10 +25,10 @@ const getNextcloudPaths = () => {
 			continue;
 		}
 
-		if (entry.name === GROUP_FOLDERS) {
+		if (entry.name === NEXTCLOUD_GROUP_FOLDERS) {
 			let groupEntries;
 			try {
-				groupEntries = fs.readdirSync(path.join(DATA, GROUP_FOLDERS), { withFileTypes: true });
+				groupEntries = fs.readdirSync(path.join(NEXTCLOUD_DATA_DIR, NEXTCLOUD_GROUP_FOLDERS), { withFileTypes: true });
 			} catch {
 				continue;
 			}
@@ -40,13 +37,13 @@ const getNextcloudPaths = () => {
 					continue;
 				}
 
-				const groupPath = path.join(DATA, GROUP_FOLDERS, groupEntry.name, 'files');
+				const groupPath = path.join(NEXTCLOUD_DATA_DIR, NEXTCLOUD_GROUP_FOLDERS, groupEntry.name, NEXTCLOUD_USER_FILES);
 				if (fs.existsSync(groupPath)) {
 					paths.push(groupPath);
 				}
 			}
 		} else {
-			const userPath = path.join(DATA, entry.name, 'files');
+			const userPath = path.join(NEXTCLOUD_DATA_DIR, entry.name, NEXTCLOUD_USER_FILES);
 			if (fs.existsSync(userPath)) {
 				paths.push(userPath);
 			}

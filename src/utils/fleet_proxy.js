@@ -11,6 +11,7 @@ import {
 	isCompressible,
 	gzipStream
 } from './local_assets.js';
+import { OWNER_NAME } from './owner.js';
 
 const activeHttpRequests = new Map();
 const CALL_TIMEOUT_MS = 30_000;
@@ -153,7 +154,7 @@ const abortHttpRequest = ({ requestId } = {}) => {
 	activeHttpRequests.delete(requestId);
 };
 
-const openInternalSocket = ({ namespace, remoteUser = 'voyager', remoteGroups = ['admins'] }) => {
+const openInternalSocket = ({ namespace, remoteUser = OWNER_NAME, remoteGroups = ['admins'] }) => {
 	const base = localBaseUrl();
 	if (!base) {
 		return null;

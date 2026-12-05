@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import { execa } from 'execa';
+import { NEXTCLOUD_APP_DATA_FOLDER_PREFIX } from '../../utils/nextcloud.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:nextcloud');
@@ -477,7 +478,7 @@ const getChangelogs = async (module) => {
 	let catalogues = [];
 	try {
 		const entries = await fs.readdir(dataDir);
-		catalogues = await Promise.all(entries.filter((entry) => { return entry.toLowerCase().startsWith('appdata_'); }).map(async (entry) => {
+		catalogues = await Promise.all(entries.filter((entry) => { return entry.toLowerCase().startsWith(NEXTCLOUD_APP_DATA_FOLDER_PREFIX); }).map(async (entry) => {
 			const file = path.join(dataDir, entry, 'appstore', 'apps.json');
 			try {
 				return { file, modifiedAt: (await fs.stat(file)).mtimeMs };

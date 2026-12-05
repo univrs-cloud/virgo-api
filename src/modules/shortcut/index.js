@@ -1,7 +1,8 @@
 import BaseModule from '../base.js';
+import { CONFIG_ASSETS_DIR } from '../../utils/pool.js';
 
 class ShortcutModule extends BaseModule {
-	#shortcutIconsDir = '/messier/.config/assets/img/shortcuts';
+	#shortcutIconsDir = `${CONFIG_ASSETS_DIR}/shortcuts`;
 
 	constructor() {
 		super('shortcut');

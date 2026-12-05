@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import validator from 'validator';
+import { OWNER_UID } from '../../utils/owner.js';
 
 const isSelfOrAdmin = (socket, config) => {
 	return (socket.isAuthenticated && (socket.isAdmin || socket.username === config?.username));
@@ -19,11 +20,11 @@ const updateUser = async (job, module) => {
 	}
 
 	const authenticatedUser = module.toArray(module.getState('users')).find((user) => { return user.username === job.data.username; });
-	if (authenticatedUser && authenticatedUser.uid !== user.uid && user.uid === 1000) {
+	if (authenticatedUser && authenticatedUser.uid !== user.uid && user.uid === OWNER_UID) {
 		throw new Error(`Only the owner can update his own profile.`);
 	}
 
-	const isOwner = (authenticatedUser?.uid === 1000);
+	const isOwner = (authenticatedUser?.uid === OWNER_UID);
 
 	await module.updateJobProgress(job, `Updating system user ${config.username}...`);
 	await execa('chfn', ['-f', config.fullname, config.username]);

@@ -1,8 +1,8 @@
 import { execa } from 'execa';
 import camelcaseKeys from 'camelcase-keys';
+import { NEXTCLOUD_DATASET } from '../../utils/nextcloud.js';
+import { FOLDER_DATASET_PATTERN } from '../../utils/pool.js';
 
-const DATASET = 'messier/apps/nextcloud';
-const FOLDER_DATASET_PATTERN = /^messier\/folders\/[^/\0]+$/;
 const TYPES = ['file', 'dir', 'link'];
 const STATES = ['live', 'modified', 'renamed', 'unchanged', 'deleted'];
 const DEFAULT_LIMIT = 100;
@@ -54,7 +54,7 @@ const search = async (config = {}) => {
 		throw new Error('Invalid offset.');
 	}
 
-	const dataset = (isSet(config.dataset) ? toFolderDataset(config.dataset) : DATASET);
+	const dataset = (isSet(config.dataset) ? toFolderDataset(config.dataset) : NEXTCLOUD_DATASET);
 	if (!dataset) {
 		throw new Error('Invalid folder.');
 	}
