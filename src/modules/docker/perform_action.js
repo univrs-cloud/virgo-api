@@ -62,15 +62,6 @@ const downloadComposeFile = async (job, module, template, name, composeProjectDi
 	}
 };
 
-const templateDetails = (template, name) => {
-	const details = { title: (template.multiple === true ? `${template.title} (${name.slice(template.name.length + 1)})` : template.title) };
-	const [category] = (Array.isArray(template.categories) ? template.categories : []);
-	if (category) {
-		details.category = category;
-	}
-	return details;
-};
-
 const performAppAction = async (job, module) => {
 	const { config } = job.data;
 	if (!allowedAppActions.includes(config?.action)) {
@@ -120,7 +111,7 @@ const performAppAction = async (job, module) => {
 		}
 		await module.ensureAppDirEnv(composeProjectDir);
 		if (template) {
-			await DataService.updateApplication(config.name, templateDetails(template, config.name));
+			await DataService.updateApplication(config.name, module.templateDetails(template, config.name));
 			module.eventEmitter.emit('configured:updated');
 		}
 

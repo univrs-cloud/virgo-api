@@ -19,16 +19,6 @@ const log = createLog('docker:install');
 const streamPipeline = promisify(stream.pipeline);
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const envLine = (key, value) => {
-	const escaped = String(value ?? '')
-		.replace(/\\/g, '\\\\')
-		.replace(/"/g, '\\"')
-		.replace(/\$/g, '\\$')
-		.replace(/\r/g, '\\r')
-		.replace(/\n/g, '\\n');
-	return `${key}="${escaped}"`;
-};
-
 const instanceOf = (template, templates, env) => {
 	if (template.multiple !== true) {
 		return { name: template.name, title: template.title };
@@ -118,13 +108,13 @@ const install = async (job, module, template, name, title) => {
 			}
 
 			if (key.toLowerCase() === 'instance' && template.multiple === true) {
-				return envLine(key, String(value ?? '').toLowerCase());
+				return module.envLine(key, String(value ?? '').toLowerCase());
 			}
 
-			return envLine(key, value);
+			return module.envLine(key, value);
 		})
-		.concat(envLine('APP_DIR', appDir))
-		.concat(isPihole ? [envLine('INGRESS_IP', virtualIp)] : [])
+		.concat(module.envLine('APP_DIR', appDir))
+		.concat(isPihole ? [module.envLine('INGRESS_IP', virtualIp)] : [])
 		.join('\n');
 	const composeProjectDir = path.join(module.appsDir, name, module.composeDir);
 	await module.updateJobProgress(job, `Making ${title} project directory...`);

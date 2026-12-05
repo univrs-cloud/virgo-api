@@ -342,6 +342,25 @@ class DockerModule extends BaseModule {
 		}
 	}
 
+	envLine(key, value) {
+		const escaped = String(value ?? '')
+			.replace(/\\/g, '\\\\')
+			.replace(/"/g, '\\"')
+			.replace(/\$/g, '\\$')
+			.replace(/\r/g, '\\r')
+			.replace(/\n/g, '\\n');
+		return `${key}="${escaped}"`;
+	}
+
+	templateDetails(template, name) {
+		const details = { title: (template.multiple === true ? `${template.title} (${name.slice(template.name.length + 1)})` : template.title) };
+		const [category] = (Array.isArray(template.categories) ? template.categories : []);
+		if (category) {
+			details.category = category;
+		}
+		return details;
+	}
+
 	async readAppEnv(name) {
 		try {
 			const content = await fs.readFile(path.join(this.appsDir, name, this.composeDir, '.env'), 'utf-8');

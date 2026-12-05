@@ -9,16 +9,6 @@ import * as traefikConfig from '../../utils/traefik_config.js';
 
 const ENV_KEY_PATTERN = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 
-const envLine = (key, value) => {
-	const escaped = String(value ?? '')
-		.replace(/\\/g, '\\\\')
-		.replace(/"/g, '\\"')
-		.replace(/\$/g, '\\$')
-		.replace(/\r/g, '\\r')
-		.replace(/\n/g, '\\n');
-	return `${key}="${escaped}"`;
-};
-
 const isGated = (field) => {
 	const policy = String(field.auth?.policy ?? '').toLowerCase();
 	if (policy === '' || policy === 'none') {
@@ -112,11 +102,11 @@ const update = async (job, module, name, env) => {
 			return line;
 		}
 
-		const updated = envLine(key, remaining[key]);
+		const updated = module.envLine(key, remaining[key]);
 		delete remaining[key];
 		return updated;
 	});
-	await fs.writeFile(envFile, [...lines, ...Object.entries(remaining).map(([key, value]) => { return envLine(key, value); })].join('\n'), 'utf-8');
+	await fs.writeFile(envFile, [...lines, ...Object.entries(remaining).map(([key, value]) => { return module.envLine(key, value); })].join('\n'), 'utf-8');
 	await module.ensureAppDirEnv(composeProjectDir);
 
 	await module.updateJobProgress(job, `Restarting ${app.title}...`);

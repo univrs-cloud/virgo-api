@@ -33,16 +33,6 @@ const NAME_PREFIX = 'custom-';
 const NAME_MAX_LENGTH = 63;
 const ICON_URL_PATTERN = /^https:\/\/cdn\.jsdelivr\.net\/gh\/homarr-labs\/dashboard-icons\/(svg|png)\/[a-z0-9._-]+\.(svg|png)$/i;
 
-const envLine = (key, value) => {
-	const escaped = String(value ?? '')
-		.replace(/\\/g, '\\\\')
-		.replace(/"/g, '\\"')
-		.replace(/\$/g, '\\$')
-		.replace(/\r/g, '\\r')
-		.replace(/\n/g, '\\n');
-	return `${key}="${escaped}"`;
-};
-
 const toEnvKey = (serviceName, variableName) => {
 	return `${serviceName.replace(/-/g, '_').toUpperCase()}__${variableName}`;
 };
@@ -354,9 +344,9 @@ const deploy = async (job, module, app, title) => {
 	const nodeDomain = getNodeDomain();
 	const certresolver = (isFleetDomain(nodeDomain) ? '' : traefikConfig.getCertresolver());
 	const variables = app.services.flatMap((service) => {
-		return service.variables.map((variable) => { return envLine(toEnvKey(service.name, variable.name), variable.value); });
+		return service.variables.map((variable) => { return module.envLine(toEnvKey(service.name, variable.name), variable.value); });
 	});
-	await fs.writeFile(path.join(composeProjectDir, '.env'), [envLine('DOMAIN', nodeDomain), envLine('CERTRESOLVER', certresolver), ...variables].join('\n'), 'utf-8');
+	await fs.writeFile(path.join(composeProjectDir, '.env'), [module.envLine('DOMAIN', nodeDomain), module.envLine('CERTRESOLVER', certresolver), ...variables].join('\n'), 'utf-8');
 	await module.ensureAppDirEnv(composeProjectDir);
 
 	await module.updateJobProgress(job, `Downloading ${title}...`);

@@ -8,10 +8,10 @@ import camelcaseKeys from 'camelcase-keys';
 import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
+import { IMAGES_PROPERTY } from '../../utils/pool.js';
 
 const streamPipeline = promisify(stream.pipeline);
 const SNAPSHOT_PREFIX = 'update_';
-const IMAGES_PROPERTY = 'univrs:images';
 
 const generateSnapshotName = () => {
 	const now = new Date();
@@ -30,15 +30,6 @@ const getServiceImageDigests = async (containers) => {
 		}
 	}
 	return result;
-};
-
-const templateDetails = (template, name) => {
-	const details = { title: (template.multiple === true ? `${template.title} (${name.slice(template.name.length + 1)})` : template.title) };
-	const [category] = (Array.isArray(template.categories) ? template.categories : []);
-	if (category) {
-		details.category = category;
-	}
-	return details;
 };
 
 const takeSnapshot = async (job, module, name, title, containers) => {
@@ -80,7 +71,7 @@ const updateApp = async (job, module) => {
 	await takeSnapshot(job, module, config.name, existingApp.title, containers);
 	const template = module.findTemplateByAppName(await module.refreshTemplates(), config.name);
 	if (template) {
-		const changes = templateDetails(template, config.name);
+		const changes = module.templateDetails(template, config.name);
 		if (typeof template.embed === 'boolean') {
 			changes.canEmbed = template.embed;
 		}
