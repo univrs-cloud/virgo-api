@@ -7,6 +7,10 @@ const describeCause = (error) => {
 		return '';
 	}
 
+	if (cause instanceof AggregateError && cause.errors?.length > 0) {
+		return ` (${cause.errors.map((inner) => { return inner?.message || String(inner); }).join('; ')})`;
+	}
+
 	const detail = String(cause.stderr || cause.shortMessage || cause.message || cause).trim();
 	return (detail ? ` (${detail})` : '');
 };
