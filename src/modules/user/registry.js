@@ -1,8 +1,11 @@
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
+import DataService from '../../database/data_service.js';
+import { holdsAddress } from '../../utils/network.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user:registry');
@@ -15,6 +18,7 @@ const SHADOW_PATH = '/etc/shadow';
 const OWNER_UID = 1000;
 const MAX_UID = 10000;
 const SAMBA_PASSWORD_PATTERN = /^[0-9a-f]{32}$/i;
+const NOLOGIN_SHELL = '/usr/sbin/nologin';
 
 const poolExists = async () => {
 	const { exitCode } = await execa('zpool', ['list', '-j', '-o', 'name', POOL_NAME], { reject: false });
@@ -97,9 +101,80 @@ const updateUsersFile = async (module) => {
 	}
 };
 
+const holdsVirtualIp = async () => {
+	const { virtualIp } = await DataService.getConfiguration();
+	return Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
+};
+
+const readUsersFile = async () => {
+	try {
+		const records = JSON.parse(await fs.readFile(USERS_PATH, 'utf8'));
+		return (Array.isArray(records) ? records : []);
+	} catch (error) {
+		return [];
+	}
+};
+
+const restoreUser = async (record, linuxUsers) => {
+	const uid = Number(record?.uid);
+	if (!record?.username || !Number.isInteger(uid) || uid <= OWNER_UID || uid > MAX_UID) {
+		return false;
+	}
+
+	if (linuxUsers.some((user) => { return user.username.toLowerCase() === String(record.username).toLowerCase() || user.uid === uid; })) {
+		return false;
+	}
+
+	await execa('useradd', [
+		'--no-create-home',
+		'--shell', NOLOGIN_SHELL,
+		'--uid', String(uid),
+		'--comment', String(record.linux?.fullname || ''),
+		...(record.linux?.password ? ['--password', record.linux.password] : []),
+		record.username
+	]);
+	if (SAMBA_PASSWORD_PATTERN.test(String(record.samba?.password || ''))) {
+		const password = crypto.randomBytes(32).toString('hex');
+		await execa('smbpasswd', ['-s', '-a', record.username], { input: `${password}\n${password}\n` });
+		await execa('pdbedit', ['-u', record.username, '--set-nt-hash', record.samba.password]);
+		if (record.samba.disabled) {
+			await execa('smbpasswd', ['-d', record.username]);
+		}
+	}
+
+	return true;
+};
+
+const restoreUsers = async (module) => {
+	const records = await readUsersFile();
+	if (!records.length || !await holdsVirtualIp()) {
+		return;
+	}
+
+	const linuxUsers = await readLinuxUsers();
+	let restored = 0;
+	for (const record of records) {
+		try {
+			if (await restoreUser(record, linuxUsers)) {
+				restored++;
+			}
+		} catch (error) {
+			log.error(`Could not restore user ${record?.username}:`, error);
+		}
+	}
+
+	if (restored) {
+		log.info(`Restored ${restored} users from the pool.`);
+		module.eventEmitter.emit('users:updated');
+	}
+};
+
 const register = (module) => {
 	module.eventEmitter.on('users:updated', () => {
 		updateUsersFile(module);
+	});
+	module.eventEmitter.on('host:storage:prepared', () => {
+		restoreUsers(module);
 	});
 	updateUsersFile(module);
 };
