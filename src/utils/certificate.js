@@ -157,12 +157,20 @@ const read = async () => {
 	};
 };
 
+const readDomains = (certificate) => {
+	return [...new Set([certificate.domain?.main, ...(certificate.domain?.sans || [])].filter(Boolean).map((domain) => { return domain.toLowerCase(); }))];
+};
+
+const toKey = (resolver, domains) => {
+	return `${resolver}:${domains.join(',')}`;
+};
+
 const describeCertificate = (certificate, resolver) => {
 	try {
 		const x509 = new X509Certificate(Buffer.from(certificate.certificate, 'base64'));
 		const issuer = Object.fromEntries(x509.issuer.split('\n').map((part) => { return part.split('='); }));
 		return {
-			domains: [...new Set([certificate.domain?.main, ...(certificate.domain?.sans || [])].filter(Boolean).map((domain) => { return domain.toLowerCase(); }))],
+			domains: readDomains(certificate),
 			issuer: [issuer.O, issuer.CN].filter(Boolean).join(' '),
 			issuedAt: x509.validFromDate.getTime(),
 			expiresAt: x509.validToDate.getTime(),
@@ -259,8 +267,43 @@ const list = async () => {
 	}
 };
 
+const remove = async (certificates) => {
+	const keys = new Set(certificates.map((certificate) => { return toKey(certificate.resolver, certificate.domains); }));
+	let removed = 0;
+	for (const [resolver, path] of Object.entries(ACME_STORE)) {
+		const content = await fs.readFile(path, 'utf8').catch((error) => {
+			if (error.code === 'ENOENT') {
+				return null;
+			}
+
+			throw error;
+		});
+		if (!content) {
+			continue;
+		}
+
+		const store = JSON.parse(content);
+		let storeRemoved = 0;
+		for (const entry of Object.values(store)) {
+			if (!Array.isArray(entry?.Certificates)) {
+				continue;
+			}
+
+			const kept = entry.Certificates.filter((certificate) => { return !keys.has(toKey(resolver, readDomains(certificate))); });
+			storeRemoved += entry.Certificates.length - kept.length;
+			entry.Certificates = kept;
+		}
+		if (storeRemoved > 0) {
+			await fs.writeFile(path, JSON.stringify(store, null, 2));
+			removed += storeRemoved;
+		}
+	}
+	return removed;
+};
+
 export {
 	read,
 	list,
+	remove,
 	isFleetZone
 };

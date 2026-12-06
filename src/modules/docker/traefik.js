@@ -9,6 +9,7 @@ const log = createLog('docker:traefik');
 
 const APP_NAME = 'traefik';
 const CROWDSEC_SERVICE = 'crowdsec';
+const TRAEFIK_SERVICE = 'traefik';
 const BANS_REFRESH_INTERVAL_MS = 60 * 1000;
 const RULES_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const ACCESS_LOG_MAX_BYTES = 100 * 1024 * 1024;
@@ -18,10 +19,14 @@ let pendingLoad = null;
 let certificates = null;
 let rulesUpdatedAt = 0;
 
-const findCrowdsecContainer = (module) => {
+const findServiceContainer = (module, service) => {
 	return module.toArray(module.getState('containers')).find((container) => {
-		return String(container.labels?.comDockerComposeProject ?? '').toLowerCase() === APP_NAME && String(container.labels?.comDockerComposeService ?? '').toLowerCase() === CROWDSEC_SERVICE && container.state === 'running';
+		return String(container.labels?.comDockerComposeProject ?? '').toLowerCase() === APP_NAME && String(container.labels?.comDockerComposeService ?? '').toLowerCase() === service && container.state === 'running';
 	});
+};
+
+const findCrowdsecContainer = (module) => {
+	return findServiceContainer(module, CROWDSEC_SERVICE);
 };
 
 const requireCrowdsecContainer = (module) => {
@@ -190,6 +195,38 @@ const unbanIp = async (job, module) => {
 	});
 };
 
+const removeUnusedCertificates = async (job, module) => {
+	return await run(job, module, async (config) => {
+		const requested = (Array.isArray(config.certificates) ? config.certificates : []).map((item) => {
+			return `${String(item?.resolver ?? '').toLowerCase()}:${(Array.isArray(item?.domains) ? item.domains : []).map((domain) => { return String(domain).toLowerCase(); }).join(',')}`;
+		});
+		const unused = (await certificate.list()).certificates.filter((item) => {
+			return item.usedBy.length === 0 && requested.includes(`${item.resolver}:${item.domains.join(',')}`);
+		});
+		if (unused.length === 0) {
+			return 'There are no unused certificates to remove.';
+		}
+
+		const container = findServiceContainer(module, TRAEFIK_SERVICE);
+		if (!container) {
+			throw new Error('Traefik is not running. Start Traefik and try again.');
+		}
+
+		await module.updateJobProgress(job, 'Stopping Traefik...');
+		await execa('docker', ['stop', container.id]);
+		let removed = 0;
+		try {
+			await module.updateJobProgress(job, 'Removing unused certificates...');
+			removed = await certificate.remove(unused);
+		} finally {
+			await module.updateJobProgress(job, 'Starting Traefik...');
+			await execa('docker', ['start', container.id]);
+			await readCertificates();
+		}
+		return `${removed} unused ${(removed === 1 ? 'certificate' : 'certificates')} removed and Traefik restarted.`;
+	});
+};
+
 const loadWhenRunning = async (module) => {
 	if (module.getState('traefik') || !findCrowdsecContainer(module)) {
 		return;
@@ -234,10 +271,12 @@ export default {
 				return { status: 'succeeded' };
 			}
 		},
-		'app:traefik:ban:remove': { job: 'app:traefik:ban:remove' }
+		'app:traefik:ban:remove': { job: 'app:traefik:ban:remove' },
+		'app:traefik:certificates:remove': { job: 'app:traefik:certificates:remove' }
 	},
 	jobs: {
 		'app:traefik:ban:remove': unbanIp,
+		'app:traefik:certificates:remove': removeUnusedCertificates,
 		'app:traefik:certificates:refresh': async (job, module) => {
 			await refreshCertificates(module);
 			return ``;
