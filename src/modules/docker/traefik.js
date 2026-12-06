@@ -66,7 +66,66 @@ const toMilliseconds = (duration) => {
 	return total;
 };
 
-const readBans = async (container) => {
+const parseList = (value) => {
+	try {
+		const list = JSON.parse(value);
+		return (Array.isArray(list) ? list.map(String) : [String(value)]);
+	} catch (error) {
+		return [String(value ?? '')];
+	}
+};
+
+const readMeta = (meta, key) => {
+	return (Array.isArray(meta) ? meta : [])
+		.filter((item) => { return String(item?.key ?? '').toLowerCase() === key; })
+		.flatMap((item) => { return parseList(item.value); })
+		.filter((value) => { return value !== '' && value !== '-'; });
+};
+
+const toLabelKey = (value) => {
+	return String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+};
+
+const findRouterTarget = (module, router) => {
+	const [name, provider] = String(router ?? '').toLowerCase().split('@');
+	if (provider === 'file') {
+		return (['localservice', 'misdirected'].includes(name) ? { type: 'node' } : { type: 'shortcut', name });
+	}
+
+	const ruleKey = `traefikhttprouters${toLabelKey(name)}rule`;
+	const container = module.toArray(module.getState('containers')).find((item) => {
+		return Object.keys(item.labels ?? {}).some((key) => { return toLabelKey(key) === ruleKey; });
+	});
+	const project = container?.labels?.comDockerComposeProject;
+	return (project ? { type: 'app', name: String(project).toLowerCase() } : null);
+};
+
+const unique = (values) => {
+	return [...new Set(values)];
+};
+
+const addDetails = (module, ban, alert) => {
+	const source = alert.source ?? {};
+	const events = Array.isArray(alert.events) ? alert.events : [];
+	const eventValues = (key) => { return events.flatMap((event) => { return readMeta(event?.meta, key); }); };
+	const contextValues = (key, eventKey) => {
+		const values = readMeta(alert.meta, key);
+		return (values.length > 0 ? values : eventValues(eventKey));
+	};
+	const targets = unique(eventValues('traefik_router_name')).map((router) => { return findRouterTarget(module, router); }).filter(Boolean);
+	ban.country = ban.country || source.cn || null;
+	ban.network = ban.network || (source.as_name || source.as_number || source.range ? { name: source.as_name || null, number: source.as_number || null, range: source.range || null } : null);
+	ban.scenarios = unique([...ban.scenarios, String(alert.scenario ?? '')]).filter(Boolean);
+	ban.requests += Number(alert.events_count) || 0;
+	ban.paths = unique([...ban.paths, ...contextValues('target_uri', 'http_path')]);
+	ban.methods = unique([...ban.methods, ...contextValues('method', 'http_verb')]);
+	ban.statuses = unique([...ban.statuses, ...contextValues('status', 'http_status')]);
+	ban.userAgents = unique([...ban.userAgents, ...contextValues('user_agent', 'http_user_agent')]);
+	ban.cves = unique([...ban.cves, ...contextValues('cve', 'cve')]);
+	ban.targets = [...new Map([...ban.targets, ...targets].map((target) => { return [`${target.type}:${target.name ?? ''}`, target]; })).values()];
+};
+
+const readBans = async (module, container) => {
 	const { stdout, exitCode } = await exec(container, ['cscli', 'decisions', 'list', '-o', 'json', '--limit', '0']);
 	if (exitCode !== 0) {
 		throw new Error('cscli decisions list failed');
@@ -74,7 +133,8 @@ const readBans = async (container) => {
 
 	const now = Date.now();
 	const bans = new Map();
-	for (const alert of JSON.parse(stdout || '[]')) {
+	const alerts = JSON.parse(stdout || '[]') ?? [];
+	for (const alert of alerts) {
 		const since = Date.parse(alert.created_at);
 		for (const decision of (alert.decisions ?? [])) {
 			const remaining = toMilliseconds(decision.duration);
@@ -84,11 +144,17 @@ const readBans = async (container) => {
 
 			const ip = String(decision.value).toLowerCase();
 			const until = Math.round((now + remaining) / 60000) * 60000;
-			const ban = bans.get(ip) ?? { ip, scenarios: [], since, until };
+			const ban = bans.get(ip) ?? { ip, scenarios: [], since, until, country: null, network: null, requests: 0, paths: [], methods: [], statuses: [], userAgents: [], cves: [], targets: [] };
 			ban.scenarios = [...new Set([...ban.scenarios, String(decision.scenario ?? '')])].filter(Boolean);
 			ban.since = Math.min(ban.since, since);
 			ban.until = Math.max(ban.until, until);
 			bans.set(ip, ban);
+		}
+	}
+	for (const alert of alerts) {
+		const ban = bans.get(String(alert.source?.value ?? '').toLowerCase());
+		if (ban) {
+			addDetails(module, ban, alert);
 		}
 	}
 	return [...bans.values()];
@@ -108,7 +174,7 @@ const loadState = async (module) => {
 				return;
 			}
 
-			module.setState('traefik', { bans: await readBans(container), ...certificates });
+			module.setState('traefik', { bans: await readBans(module, container), ...certificates });
 			module.emitState('traefik');
 		})().finally(() => {
 			pendingLoad = null;
