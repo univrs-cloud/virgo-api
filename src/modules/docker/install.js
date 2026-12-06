@@ -175,6 +175,7 @@ const install = async (job, module, template, name, title) => {
 	await DataService.setApplication(app);
 	module.eventEmitter.emit('configured:updated');
 	module.eventEmitter.emit('app:installed', { name });
+	module.eventEmitter.emit('app:changed', { name });
 	return `${title} installed.`;
 };
 

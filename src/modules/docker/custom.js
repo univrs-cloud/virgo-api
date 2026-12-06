@@ -504,6 +504,7 @@ const install = async (job, module, name, title, request) => {
 	});
 	module.eventEmitter.emit('configured:updated');
 	module.eventEmitter.emit('app:installed', { name });
+	module.eventEmitter.emit('app:changed', { name });
 	return `${title} installed.`;
 };
 
@@ -530,6 +531,7 @@ const update = async (job, module, name, request) => {
 		}
 	}
 	module.eventEmitter.emit('configured:updated');
+	module.eventEmitter.emit('app:changed', { name });
 	return `${existingApp.title} updated.`;
 };
 

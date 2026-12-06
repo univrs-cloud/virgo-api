@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import net from 'net';
 import path from 'path';
 import { execa } from 'execa';
+import * as certificate from '../../utils/certificate.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:traefik');
@@ -9,12 +10,12 @@ const log = createLog('docker:traefik');
 const APP_NAME = 'traefik';
 const CROWDSEC_SERVICE = 'crowdsec';
 const BANS_REFRESH_INTERVAL_MS = 60 * 1000;
-const MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
 const RULES_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const ACCESS_LOG_MAX_BYTES = 100 * 1024 * 1024;
 const DURATION_UNITS = { h: 60 * 60 * 1000, m: 60 * 1000, s: 1000 };
 const NOTHING_TO_UPGRADE = 'Nothing to install or remove.';
 let pendingLoad = null;
+let certificates = null;
 let rulesUpdatedAt = 0;
 
 const findCrowdsecContainer = (module) => {
@@ -88,6 +89,10 @@ const readBans = async (container) => {
 	return [...bans.values()];
 };
 
+const readCertificates = async () => {
+	certificates = await certificate.list();
+};
+
 const loadState = async (module) => {
 	if (!pendingLoad) {
 		pendingLoad = (async () => {
@@ -98,7 +103,7 @@ const loadState = async (module) => {
 				return;
 			}
 
-			module.setState('traefik', { bans: await readBans(container) });
+			module.setState('traefik', { bans: await readBans(container), ...certificates });
 			module.emitState('traefik');
 		})().finally(() => {
 			pendingLoad = null;
@@ -114,6 +119,15 @@ const refreshBans = async (module) => {
 
 	await loadState(module)
 		.catch((error) => { log.error('Blocked IPs:', error); });
+};
+
+const refreshCertificates = async (module) => {
+	await readCertificates();
+	const state = module.getState('traefik');
+	if (state) {
+		module.setState('traefik', { ...state, ...certificates });
+		module.emitState('traefik');
+	}
 };
 
 const trimAccessLog = async (module) => {
@@ -193,7 +207,21 @@ const register = (module) => {
 	module.eventEmitter.on('app:containers:fetched', () => {
 		loadWhenRunning(module);
 	});
+	module.eventEmitter.on('app:changed', () => {
+		refreshCertificates(module);
+	});
+	refreshCertificates(module);
+	maintain(module);
 	loadWhenRunning(module);
+
+	module.addJobSchedule(
+		'app:traefik:certificates:refresh',
+		{ pattern: '0 0 0 * * *' }
+	);
+	module.addJobSchedule(
+		'app:traefik:maintain',
+		{ pattern: '0 0 * * * *' }
+	);
 };
 
 export default {
@@ -209,10 +237,17 @@ export default {
 		'app:traefik:ban:remove': { job: 'app:traefik:ban:remove' }
 	},
 	jobs: {
-		'app:traefik:ban:remove': unbanIp
+		'app:traefik:ban:remove': unbanIp,
+		'app:traefik:certificates:refresh': async (job, module) => {
+			await refreshCertificates(module);
+			return ``;
+		},
+		'app:traefik:maintain': async (job, module) => {
+			await maintain(module);
+			return ``;
+		}
 	},
 	pollers: [
-		{ run: refreshBans, interval: BANS_REFRESH_INTERVAL_MS, audience: 'admin' },
-		{ run: maintain, interval: MAINTENANCE_INTERVAL_MS, keepAlive: true }
+		{ run: refreshBans, interval: BANS_REFRESH_INTERVAL_MS, audience: 'admin' }
 	]
 };

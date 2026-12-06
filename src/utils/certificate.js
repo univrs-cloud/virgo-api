@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { X509Certificate } from 'crypto';
 import { Resolver } from 'dns/promises';
 import config from '../../config.js';
 import docker from './docker_client.js';
@@ -15,6 +16,7 @@ const TRAEFIK_LABELS = ['com.docker.compose.project=traefik', 'com.docker.compos
 const TRAEFIK_LOG_LINES = 500;
 const ACME_FAILURE = 'unable to obtain acme certificate for domain';
 const LOG_HEADER_BYTES = 8;
+const ROUTER_RULE_LABEL = /^traefik\.http\.routers\.([^.]+)\.rule$/;
 
 const readCertificateDomains = async (resolver) => {
 	const path = ACME_STORE[resolver];
@@ -101,14 +103,18 @@ const parseAcmeError = (line) => {
 	}
 };
 
-const readAcmeError = async (fqdn) => {
+const findAcmeError = (lines, fqdn) => {
 	const names = [`"${fqdn.toLowerCase()}"`, `"*.${fqdn.toLowerCase()}"`];
+	const line = lines.findLast((line) => {
+		const lowerLine = line.toLowerCase();
+		return lowerLine.includes(ACME_FAILURE) && names.some((name) => { return lowerLine.includes(name); });
+	});
+	return (line ? parseAcmeError(line) : null);
+};
+
+const readAcmeError = async (fqdn) => {
 	try {
-		const line = (await readTraefikLogs()).findLast((line) => {
-			const lowerLine = line.toLowerCase();
-			return lowerLine.includes(ACME_FAILURE) && names.some((name) => { return lowerLine.includes(name); });
-		});
-		return (line ? parseAcmeError(line) : null);
+		return findAcmeError(await readTraefikLogs(), fqdn);
 	} catch (error) {
 		log.error('readAcmeError:', error);
 		return null;
@@ -151,7 +157,110 @@ const read = async () => {
 	};
 };
 
+const describeCertificate = (certificate, resolver) => {
+	try {
+		const x509 = new X509Certificate(Buffer.from(certificate.certificate, 'base64'));
+		const issuer = Object.fromEntries(x509.issuer.split('\n').map((part) => { return part.split('='); }));
+		return {
+			domains: [...new Set([certificate.domain?.main, ...(certificate.domain?.sans || [])].filter(Boolean).map((domain) => { return domain.toLowerCase(); }))],
+			issuer: [issuer.O, issuer.CN].filter(Boolean).join(' '),
+			issuedAt: x509.validFromDate.getTime(),
+			expiresAt: x509.validToDate.getTime(),
+			resolver
+		};
+	} catch (error) {
+		return null;
+	}
+};
+
+const readCertificates = async () => {
+	const certificates = await Promise.all(Object.entries(ACME_STORE).map(async ([resolver, path]) => {
+		try {
+			const store = JSON.parse(await fs.readFile(path, 'utf8'));
+			return Object.values(store)
+				.flatMap((entry) => { return entry?.Certificates || []; })
+				.map((certificate) => { return describeCertificate(certificate, resolver); });
+		} catch (error) {
+			return [];
+		}
+	}));
+	return certificates.flat().filter(Boolean);
+};
+
+const parseHosts = (rule) => {
+	return [...String(rule || '').matchAll(/Host\(([^)]*)\)/g)]
+		.flatMap((match) => { return [...match[1].matchAll(/`([^`]+)`/g)].map((host) => { return host[1].toLowerCase(); }); });
+};
+
+const readRouterHosts = async () => {
+	const fqdn = traefikConfig.getDomain()?.toLowerCase();
+	const clusterDomain = traefikConfig.getClusterDomain()?.toLowerCase();
+	const resolver = traefikConfig.getCertresolver();
+	const hosts = [fqdn, clusterDomain].filter(Boolean).map((host) => { return { host, user: { type: 'node' }, isRequested: Boolean(resolver) }; });
+
+	for (const shortcut of await traefikConfig.readAll()) {
+		if (shortcut.isEnabled && shortcut.subdomain && clusterDomain) {
+			hosts.push({ host: `${shortcut.subdomain.toLowerCase()}.${clusterDomain}`, user: { type: 'shortcut', name: shortcut.name }, isRequested: resolver.toLowerCase() === 'le' });
+		}
+	}
+
+	for (const container of await docker.listContainers()) {
+		const labels = container.Labels || {};
+		const project = labels['com.docker.compose.project'];
+		for (const [key, rule] of Object.entries(labels)) {
+			const router = key.match(ROUTER_RULE_LABEL)?.[1];
+			if (!router || !project) {
+				continue;
+			}
+
+			const isRequested = Boolean(labels[`traefik.http.routers.${router}.tls.certresolver`]);
+			hosts.push(...parseHosts(rule).map((host) => { return { host, user: { type: 'app', name: project }, isRequested }; }));
+		}
+	}
+	return hosts;
+};
+
+const covers = (domain, host) => {
+	return domain === host || (domain.startsWith('*.') && host.split('.').slice(1).join('.') === domain.slice(2));
+};
+
+const uniqueUsers = (users) => {
+	return [...new Map(users.map((user) => { return [`${user.type}:${user.name ?? ''}`, user]; })).values()];
+};
+
+const list = async () => {
+	try {
+		const [certificates, routerHosts] = await Promise.all([readCertificates(), readRouterHosts()]);
+		const isCovered = (host) => {
+			return certificates.some((certificate) => { return certificate.domains.some((domain) => { return covers(domain, host); }); });
+		};
+		const waitingHosts = [...new Set(routerHosts.filter((routerHost) => { return routerHost.isRequested && !isCovered(routerHost.host); }).map((routerHost) => { return routerHost.host; }))];
+		const lines = (waitingHosts.length > 0 ? await readTraefikLogs().catch((error) => { log.error('Traefik logs:', error); return []; }) : []);
+		return {
+			certificates: certificates.map((certificate) => {
+				return {
+					...certificate,
+					usedBy: uniqueUsers(routerHosts
+						.filter((routerHost) => { return certificate.domains.some((domain) => { return covers(domain, routerHost.host); }); })
+						.map((routerHost) => { return routerHost.user; }))
+				};
+			}),
+			waiting: waitingHosts.map((host) => {
+				return {
+					domain: host,
+					error: findAcmeError(lines, host),
+					usedBy: uniqueUsers(routerHosts.filter((routerHost) => { return routerHost.host === host; }).map((routerHost) => { return routerHost.user; }))
+				};
+			})
+		};
+	} catch (error) {
+		log.error('Certificates:', error);
+		return { certificates: [], waiting: [] };
+	}
+};
+
 export {
 	read,
+	list,
 	isFleetZone
 };

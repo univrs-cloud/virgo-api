@@ -148,6 +148,9 @@ const performAppAction = async (job, module) => {
 		}
 		module.eventEmitter.emit('configured:updated');
 	}
+	if (['recreate', 'uninstall'].includes(config.action)) {
+		module.eventEmitter.emit('app:changed', { name: config.name });
+	}
 	if (config.action === 'recreate' && !isLatestSetup) {
 		return `${title} app recreated with its previous setup. The latest one could not be downloaded, try again in a few minutes.`;
 	}

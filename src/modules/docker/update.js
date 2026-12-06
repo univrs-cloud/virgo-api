@@ -119,6 +119,7 @@ const update = async (job, module, name, env) => {
 		}
 	});
 	module.eventEmitter.emit('configured:updated');
+	module.eventEmitter.emit('app:changed', { name });
 	return `${app.title} settings saved.`;
 };
 

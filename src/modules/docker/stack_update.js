@@ -124,6 +124,7 @@ const updateApp = async (job, module) => {
 	module.setState('updates', updates);
 	module.eventEmitter.emit('app:updates:updated', module.getAppUpdatesSummary());
 	module.emitState('updates');
+	module.eventEmitter.emit('app:changed', { name: existingApp.name });
 	return `${existingApp.title} updated.`;
 };
 
