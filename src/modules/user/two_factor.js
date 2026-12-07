@@ -72,6 +72,25 @@ const begin = async (config, socket, module) => {
 	};
 };
 
+const change = async (config, socket, module) => {
+	const user = findAutheliaUser(await readAutheliaUsers(module), socket.username);
+	if (!config?.password || !bcrypt.compareSync(String(config.password), String(user.password || ''))) {
+		throw new Error('Password is incorrect.');
+	}
+
+	if (!(user.groups || []).includes(twoFactor.TWO_FACTOR_GROUP)) {
+		throw new Error('Two-factor authentication is off.');
+	}
+
+	const secret = generateSecret();
+	pendingSecrets.set(keyOf(socket.username), { secret, expiresAt: Date.now() + PENDING_TTL_MS });
+	return {
+		status: 'succeeded',
+		secret,
+		otpauthUrl: generateURI({ issuer: (traefikConfig.getDomain() || ISSUER), label: socket.username, secret })
+	};
+};
+
 const confirm = async (config, socket, module) => {
 	const pending = pendingSecrets.get(keyOf(socket.username));
 	if (!pending || pending.expiresAt < Date.now()) {
@@ -175,6 +194,7 @@ export default {
 	register,
 	commands: {
 		'user:two-factor:begin': { audience: 'authenticated', handler: begin },
+		'user:two-factor:change': { audience: 'authenticated', handler: change },
 		'user:two-factor:confirm': { audience: 'authenticated', handler: confirm },
 		'user:two-factor:disable': { audience: 'authenticated', handler: disable },
 		'user:two-factor:recovery-codes': { audience: 'authenticated', handler: regenerateRecoveryCodes }
