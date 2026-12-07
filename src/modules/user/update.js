@@ -3,6 +3,7 @@ import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import validator from 'validator';
 import { OWNER_UID } from '../../utils/owner.js';
+import { TWO_FACTOR_GROUP } from '../../utils/two_factor.js';
 
 const isSelfOrAdmin = (socket, config) => {
 	return (socket.isAuthenticated && (socket.isAdmin || socket.username === config?.username));
@@ -40,7 +41,8 @@ const updateUser = async (job, module) => {
 			autheliaUsersConfig.users[config.username].displayname = config.fullname;
 			autheliaUsersConfig.users[config.username].email = config.email;
 			if (isOwner && authenticatedUser.username !== config.username) {
-				autheliaUsersConfig.users[config.username].groups = (config.role === 'admin' ? ['admins'] : ['users']);
+				const twoFactorGroups = (autheliaUsersConfig.users[config.username].groups || []).filter((group) => { return group === TWO_FACTOR_GROUP; });
+				autheliaUsersConfig.users[config.username].groups = [(config.role === 'admin' ? 'admins' : 'users'), ...twoFactorGroups];
 			}
 			const updatedYaml = yaml.dump(autheliaUsersConfig, { indent: 2 });
 			await fs.writeFile(module.autheliaUsersFile, updatedYaml, 'utf8');

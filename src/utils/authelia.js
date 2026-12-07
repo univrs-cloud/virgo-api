@@ -161,6 +161,31 @@ const login = async ({ username, password, keepMeLoggedIn = false, fqdn, clientA
 	};
 };
 
+const verifyCode = async ({ token, fqdn, clientAddress, cookie }) => {
+	const response = await request('/api/secondfactor/totp', {
+		fqdn,
+		clientAddress,
+		cookie,
+		body: { token }
+	});
+	const cookies = readSessionCookies(response);
+	return {
+		isVerified: response.ok,
+		cookies,
+		sessionId: findSessionId(cookies.map((cookie) => { return cookie.split(';')[0]; }))
+	};
+};
+
+const getUsername = async ({ fqdn, clientAddress, cookie }) => {
+	const response = await request('/api/state', { fqdn, clientAddress, cookie });
+	if (!response.ok) {
+		return undefined;
+	}
+
+	const { data } = await response.json();
+	return data?.username || undefined;
+};
+
 const getSessionId = ({ cookie }) => {
 	if (!cookie) {
 		return undefined;
@@ -194,5 +219,7 @@ export {
 	isReady,
 	authorize,
 	login,
+	verifyCode,
+	getUsername,
 	logout
 };
