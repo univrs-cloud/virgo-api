@@ -1,6 +1,8 @@
 import fs from 'fs/promises';
+import path from 'path';
 import { X509Certificate } from 'crypto';
 import { Resolver } from 'dns/promises';
+import * as yaml from 'js-yaml';
 import config from '../../config.js';
 import docker from './docker_client.js';
 import * as traefikConfig from './traefik_config.js';
@@ -9,6 +11,7 @@ import { createLog } from './log.js';
 
 const log = createLog('certificate');
 
+const TRAEFIK_CONFIG_PATH = `${TRAEFIK_DIR}/config`;
 const ACME_STORE = { le: `${TRAEFIK_DIR}/letsencrypt/acme.json`, ledns: `${TRAEFIK_DIR}/letsencrypt/acme-dns.json` };
 const PUBLIC_RESOLVERS = ['1.1.1.1', '8.8.8.8'];
 const RESOLVE_TIMEOUT_MS = 5000;
@@ -196,8 +199,27 @@ const readCertificates = async () => {
 };
 
 const parseHosts = (rule) => {
-	return [...String(rule || '').matchAll(/Host\(([^)]*)\)/g)]
-		.flatMap((match) => { return [...match[1].matchAll(/`([^`]+)`/g)].map((host) => { return host[1].toLowerCase(); }); });
+	return [...String(rule || '').matchAll(/Host(?:SNI)?\(([^)]*)\)/g)]
+		.flatMap((match) => { return [...match[1].matchAll(/`([^`]+)`/g)].map((host) => { return host[1].toLowerCase(); }); })
+		.filter((host) => { return !host.includes('{{'); });
+};
+
+const readFileRouterHosts = async () => {
+	const files = await fs.readdir(TRAEFIK_CONFIG_PATH).catch(() => { return []; });
+	const hosts = [];
+	for (const file of files.filter((file) => { return file.endsWith('.yml'); })) {
+		try {
+			const doc = yaml.load(await fs.readFile(path.join(TRAEFIK_CONFIG_PATH, file), 'utf8'));
+			const routers = [...Object.values(doc?.http?.routers || {}), ...Object.values(doc?.tcp?.routers || {})];
+			for (const router of routers) {
+				const isRequested = Boolean(router?.tls?.certResolver);
+				hosts.push(...parseHosts(router?.rule).map((host) => { return { host, user: { type: 'file', name: file.replace(/\.yml$/, '') }, isRequested }; }));
+			}
+		} catch (error) {
+			continue;
+		}
+	}
+	return hosts;
 };
 
 const readRouterHosts = async () => {
@@ -225,6 +247,7 @@ const readRouterHosts = async () => {
 			hosts.push(...parseHosts(rule).map((host) => { return { host, user: { type: 'app', name: project }, isRequested }; }));
 		}
 	}
+	hosts.push(...await readFileRouterHosts());
 	return hosts;
 };
 
