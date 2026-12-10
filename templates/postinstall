@@ -103,6 +103,22 @@ disable_mptcp() {
 	echo "Wrote $sysctl_file."
 }
 
+enable_connection_accounting() {
+	local modprobe_file="/etc/modprobe.d/nf_conntrack.conf"
+	local modprobe_setting="options nf_conntrack acct=1"
+	local sysctl_key="/proc/sys/net/netfilter/nf_conntrack_acct"
+	if [ -f "$sysctl_key" ] && [ "$(cat "$sysctl_key")" != "1" ]; then
+		echo 1 > "$sysctl_key"
+		echo "Enabled connection byte counting."
+	fi
+	if [ -f "$modprobe_file" ] && grep -Fxq "$modprobe_setting" "$modprobe_file"; then
+		return
+	fi
+
+	echo "$modprobe_setting" > "$modprobe_file"
+	echo "Wrote $modprobe_file."
+}
+
 disable_bond_ipv6() {
 	local connection="bond0"
 	local method
@@ -167,6 +183,7 @@ if ! ischroot; then
 	exclude_virtual_ip_from_mdns
 	configure_nonlocal_bind
 	disable_mptcp
+	enable_connection_accounting
 	disable_bond_ipv6
 	install_avahi_interfaces
 	install_mdns_dispatcher
