@@ -1,12 +1,19 @@
+import dns from 'dns';
 import { execa } from 'execa';
-import { getAddresses, getDefaultInterfaceName } from '../../utils/network.js';
+import { getAddresses } from '../../utils/network.js';
 
 const SNAPSHOT_MAX_AGE_MS = 5000;
+const NAME_MAX_AGE_MS = 5 * 60 * 1000;
+const AVAHI_TIMEOUT_MS = 3000;
+const DNS_TIMEOUT_MS = 1000;
 const FIRST_MULTICAST_OCTET = 224;
 const LOOPBACK_OCTET = 127;
 const LINK_LOCAL = [169, 254];
 
 let flowSnapshot = null;
+let nameLookups = Promise.resolve();
+const names = new Map();
+const pendingNames = new Set();
 
 const addressNumber = (address) => {
 	const parts = String(address || '').split('.').map(Number);
@@ -55,8 +62,10 @@ const readFlows = (output) => {
 };
 
 const readNetwork = async () => {
-	const [interfaces, defaultInterface] = await Promise.all([getAddresses(), getDefaultInterfaceName()]);
+	const [interfaces, routes] = await Promise.all([getAddresses(), readDefaultRoute()]);
+	const defaultInterface = routes[0]?.dev || null;
 	const ownAddresses = new Set();
+	const localAddresses = [];
 	const ownSubnets = [];
 	let localSubnet = null;
 	for (const entry of interfaces) {
@@ -71,14 +80,83 @@ const readNetwork = async () => {
 				continue;
 			}
 
-			if (entry.ifname === defaultInterface && !localSubnet) {
-				localSubnet = subnet;
+			if (entry.ifname === defaultInterface) {
+				localSubnet = localSubnet || subnet;
+				localAddresses.push(info.local);
 			} else {
 				ownSubnets.push(subnet);
 			}
 		}
 	}
-	return { ownAddresses, ownSubnets, localSubnet };
+	return { ownAddresses, ownSubnets, localSubnet, localAddresses, gateway: routes[0]?.gateway || null };
+};
+
+const readDefaultRoute = async () => {
+	try {
+		const { stdout } = await execa('ip', ['-j', 'route', 'show', 'default']);
+		return JSON.parse(stdout || '[]');
+	} catch (error) {
+		return [];
+	}
+};
+
+const nameServersOf = (network) => {
+	const configured = dns.getServers().filter((server) => {
+		const value = addressNumber(server);
+		return value !== null && network.localSubnet && isInSubnet(value, network.localSubnet);
+	});
+	return [...new Set([network.gateway, ...configured, ...network.localAddresses].filter(Boolean))];
+};
+
+const resolveWithAvahi = async (address) => {
+	const { stdout } = await execa('avahi-resolve-address', [address], { reject: false, timeout: AVAHI_TIMEOUT_MS });
+	return String(stdout || '').trim().split('\t')[1] || null;
+};
+
+const resolveWithDns = async (address, server) => {
+	try {
+		const resolver = new dns.promises.Resolver({ timeout: DNS_TIMEOUT_MS, tries: 1 });
+		resolver.setServers([server]);
+		return (await resolver.reverse(address))[0] || null;
+	} catch (error) {
+		return null;
+	}
+};
+
+const lookUpName = async (address, servers) => {
+	let name = null;
+	try {
+		name = await resolveWithAvahi(address);
+		for (const server of servers) {
+			if (name) {
+				break;
+			}
+
+			name = await resolveWithDns(address, server);
+		}
+	} catch (error) {
+		name = null;
+	}
+	names.set(address, { name, time: Date.now() });
+	pendingNames.delete(address);
+};
+
+const queueNameLookups = (addresses, network) => {
+	const now = Date.now();
+	for (const [address, entry] of names) {
+		if (now - entry.time > NAME_MAX_AGE_MS) {
+			names.delete(address);
+		}
+	}
+	const servers = nameServersOf(network);
+	for (const address of addresses) {
+		if (names.has(address) || pendingNames.has(address)) {
+			continue;
+		}
+
+		pendingNames.add(address);
+		nameLookups = nameLookups.then(() => { return lookUpName(address, servers); });
+	}
 };
 
 const directionOf = (flow, ownAddresses) => {
@@ -156,7 +234,11 @@ const getTraffic = async (module) => {
 			}
 		}
 		flowSnapshot = { time: now, counters };
-		module.setState('traffic', { internet, devices: [...devices.values()] });
+		queueNameLookups([...devices.keys()], network);
+		module.setState('traffic', {
+			internet,
+			devices: [...devices.values()].map((device) => { return { ...device, name: names.get(device.address)?.name || null }; })
+		});
 	} catch (error) {
 		flowSnapshot = null;
 		module.setState('traffic', false);
