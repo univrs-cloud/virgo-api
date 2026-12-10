@@ -3,7 +3,7 @@
 	"version": "2.23.69",
 	"description": "virgoOS API",
 	"author": "univrs",
-	"license": "UNLICENSED",
+	"license": "SEE LICENSE IN LICENSE",
 	"main": "index.js",
 	"scripts": {
 		"changelog": "bash scripts/changelog.sh",
