@@ -55,7 +55,7 @@ const parseImageRef = (image) => {
  * WWW-Authenticate challenge-response flow. Works with any public registry.
  * Returns null (silently) for private registries or images that require credentials.
  */
-const getRegistryDigest = async (image) => {
+const getRegistryManifest = async (image, knownDigests) => {
 	const { registry, repoPath, tag } = parseImageRef(image);
 	const registryBase = `https://${registry}`;
 
@@ -144,7 +144,25 @@ const getRegistryDigest = async (image) => {
 			throw new Error(`HTTP ${manifestResponse.status} fetching manifest for ${image}`);
 		}
 
-		return manifestResponse.headers.get('docker-content-digest');
+		const digest = manifestResponse.headers.get('docker-content-digest');
+		if (!digest) {
+			return null;
+		}
+
+		if (knownDigests.includes(digest)) {
+			return { digest, manifests: null };
+		}
+
+		const indexResponse = await fetch(`${registryBase}/v2/${repoPath}/manifests/${digest}`, { headers });
+		if (!indexResponse.ok) {
+			try {
+				await indexResponse.arrayBuffer();
+			} catch { }
+			return { digest, manifests: null };
+		}
+
+		const { manifests } = await indexResponse.json();
+		return { digest, manifests: (Array.isArray(manifests) ? manifests : null) };
 	} catch (error) {
 		log.warn(`Could not fetch digest for ${image}: ${error.message}`);
 		return null;
@@ -155,12 +173,25 @@ const toUpdate = ({ id, labels }) => {
 	return { containerId: id, app: labels?.comDockerComposeProject, service: labels?.comDockerComposeService };
 };
 
+const getImageName = async (id, imageName) => {
+	if (!imageName.startsWith('sha256:')) {
+		return imageName;
+	}
+
+	try {
+		const { Config: { Image: configImage } } = await docker.getContainer(id).inspect();
+		return configImage;
+	} catch (error) {
+		return imageName;
+	}
+};
+
 const checkForUpdates = async (module) => {
 	const updates = [];
 	let images;
 	let containers;
 	try {
-		images = camelcaseKeys(await docker.listImages({ all: true, digests: true }), { deep: true });
+		images = camelcaseKeys(await docker.listImages({ all: true, digests: true, manifests: true }), { deep: true });
 		containers = camelcaseKeys(await docker.listContainers({ all: true }), { deep: true });
 	} catch (error) {
 		// Docker is down until setup prepares the pool it stores its data on, and it is stopped again
@@ -174,13 +205,15 @@ const checkForUpdates = async (module) => {
 	// name each get their own digest comparison rather than sharing the first one seen.
 	const imageIdMap = new Map();
 
-	for (const { id, imageId, image: imageName, labels } of containers) {
+	for (const { id, imageId, image: listedImageName, labels } of containers) {
 		const image = images.find((image) => { return image.id === imageId; });
 		if (!Array.isArray(image?.repoDigests) || image.repoDigests.length === 0) {
 			continue;
 		}
 
+		const imageName = await getImageName(id, listedImageName);
 		const localDigests = image.repoDigests.map((repoDigest) => { return repoDigest.split('@')[1] || null; });
+		const contentDigest = image.manifests?.find((manifest) => { return manifest.kind === 'image' && manifest.imageData?.containers?.includes(id); })?.descriptor?.digest;
 
 		// Check compose file first — if image name has changed, no registry request needed
 		let resolvedByCompose = false;
@@ -209,7 +242,7 @@ const checkForUpdates = async (module) => {
 		}
 
 		if (!imageIdMap.has(imageId)) {
-			imageIdMap.set(imageId, { imageName, localDigests, imageContainers: [] });
+			imageIdMap.set(imageId, { imageName, localDigests, contentDigest, imageContainers: [] });
 		}
 		imageIdMap.get(imageId).imageContainers.push({ id, labels });
 	}
@@ -217,26 +250,30 @@ const checkForUpdates = async (module) => {
 	// Deduplicate registry requests by image name — one HTTP request per unique name
 	const uniqueImageNames = [...new Set([...imageIdMap.values()].map((v) => { return v.imageName; }))];
 	const results = await Promise.allSettled(
-		uniqueImageNames.map((imageName) => { return getRegistryDigest(imageName); })
+		uniqueImageNames.map((imageName) => {
+			const knownDigests = [...imageIdMap.values()].filter((entry) => { return entry.imageName === imageName; }).flatMap((entry) => { return entry.localDigests; });
+			return getRegistryManifest(imageName, knownDigests);
+		})
 	);
 
-	const registryDigestByName = new Map();
+	const registryManifestByName = new Map();
 	for (let i = 0; i < uniqueImageNames.length; i++) {
 		const result = results[i];
 		if (result.status === 'fulfilled' && result.value) {
-			registryDigestByName.set(uniqueImageNames[i], result.value);
+			registryManifestByName.set(uniqueImageNames[i], result.value);
 		}
 	}
 
 	// Each imageId entry is compared independently — containers still on a stale image
 	// are flagged even if another container has already pulled the latest version.
-	for (const { imageName, localDigests, imageContainers } of imageIdMap.values()) {
-		const registryDigest = registryDigestByName.get(imageName);
-		if (!registryDigest) {
+	for (const { imageName, localDigests, contentDigest, imageContainers } of imageIdMap.values()) {
+		const registryManifest = registryManifestByName.get(imageName);
+		if (!registryManifest) {
 			continue;
 		}
 
-		if (!localDigests.includes(registryDigest)) {
+		const isSameContent = (!!contentDigest && !!registryManifest.manifests?.some((manifest) => { return manifest.digest === contentDigest; }));
+		if (!localDigests.includes(registryManifest.digest) && !isSameContent) {
 			for (const container of imageContainers) {
 				updates.push(toUpdate(container));
 			}
