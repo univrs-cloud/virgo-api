@@ -607,9 +607,9 @@ const broadcastStorage = async (module) => {
 	module.emitState('storage');
 };
 
-const getTime = (module) => {
+const getTime = async (module) => {
 	try {
-		const time = si.time();
+		const time = await si.time();
 		module.setState('time', time);
 	} catch (error) {
 		log.error('getTime:', error);
