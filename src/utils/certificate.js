@@ -234,17 +234,18 @@ const readRouterHosts = async () => {
 		}
 	}
 
-	for (const container of await docker.listContainers()) {
+	for (const container of await docker.listContainers({ all: true })) {
 		const labels = container.Labels || {};
-		const project = labels['com.docker.compose.project'];
+		const name = labels['com.docker.compose.project'] || container.Names?.[0]?.replace(/^\//, '');
+		const isRunning = container.State === 'running';
 		for (const [key, rule] of Object.entries(labels)) {
 			const router = key.match(ROUTER_RULE_LABEL)?.[1];
-			if (!router || !project) {
+			if (!router || !name) {
 				continue;
 			}
 
-			const isRequested = Boolean(labels[`traefik.http.routers.${router}.tls.certresolver`]);
-			hosts.push(...parseHosts(rule).map((host) => { return { host, user: { type: 'app', name: project }, isRequested }; }));
+			const isRequested = isRunning && Boolean(labels[`traefik.http.routers.${router}.tls.certresolver`]);
+			hosts.push(...parseHosts(rule).map((host) => { return { host, user: { type: 'app', name }, isRequested }; }));
 		}
 	}
 	hosts.push(...await readFileRouterHosts());
