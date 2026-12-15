@@ -244,9 +244,9 @@ const readRouterHosts = async () => {
 	}
 
 	for (const container of await docker.listContainers({ all: true })) {
-		const labels = container.Labels || {};
+		const labels = Object.fromEntries(Object.entries(container.Labels || {}).map(([key, value]) => { return [key.toLowerCase(), value]; }));
 		const name = labels['com.docker.compose.project'] || container.Names?.[0]?.replace(/^\//, '');
-		const isRouted = container.State === 'running' || labels['traefik.docker.allowNonRunning']?.toLowerCase() === 'true';
+		const isRouted = container.State === 'running' || labels['traefik.docker.allownonrunning']?.toLowerCase() === 'true';
 		for (const [key, rule] of Object.entries(labels)) {
 			const router = key.match(ROUTER_RULE_LABEL)?.[1];
 			if (!router || !name) {
