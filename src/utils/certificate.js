@@ -18,6 +18,7 @@ const RESOLVE_TIMEOUT_MS = 5000;
 const TRAEFIK_LABELS = ['com.docker.compose.project=traefik', 'com.docker.compose.service=traefik'];
 const TRAEFIK_LOG_LINES = 500;
 const ACME_FAILURE = 'unable to obtain acme certificate for domain';
+const RENEWAL_FAILURE = 'error renewing acme certificate: {';
 const LOG_HEADER_BYTES = 8;
 const ROUTER_RULE_LABEL = /^traefik\.http\.routers\.([^.]+)\.rule$/;
 
@@ -87,7 +88,7 @@ const readTraefikLogs = async () => {
 		return [];
 	}
 
-	const output = await docker.getContainer(container.Id).logs({ stdout: true, stderr: true, tail: TRAEFIK_LOG_LINES });
+	const output = await docker.getContainer(container.Id).logs({ stdout: true, stderr: true, timestamps: true, tail: TRAEFIK_LOG_LINES });
 	return demuxLogs(output).split('\n');
 };
 
@@ -111,6 +112,14 @@ const findAcmeError = (lines, fqdn) => {
 	const line = lines.findLast((line) => {
 		const lowerLine = line.toLowerCase();
 		return lowerLine.includes(ACME_FAILURE) && names.some((name) => { return lowerLine.includes(name); });
+	});
+	return (line ? parseAcmeError(line) : null);
+};
+
+const findRenewalError = (lines, certificate) => {
+	const marker = `${RENEWAL_FAILURE}${certificate.domains[0]} [`;
+	const line = lines.findLast((line) => {
+		return Date.parse(line.slice(0, line.indexOf(' '))) > certificate.issuedAt && line.toLowerCase().includes(marker);
 	});
 	return (line ? parseAcmeError(line) : null);
 };
@@ -237,14 +246,14 @@ const readRouterHosts = async () => {
 	for (const container of await docker.listContainers({ all: true })) {
 		const labels = container.Labels || {};
 		const name = labels['com.docker.compose.project'] || container.Names?.[0]?.replace(/^\//, '');
-		const isRunning = container.State === 'running';
+		const isRouted = container.State === 'running' || labels['traefik.docker.allowNonRunning']?.toLowerCase() === 'true';
 		for (const [key, rule] of Object.entries(labels)) {
 			const router = key.match(ROUTER_RULE_LABEL)?.[1];
 			if (!router || !name) {
 				continue;
 			}
 
-			const isRequested = isRunning && Boolean(labels[`traefik.http.routers.${router}.tls.certresolver`]);
+			const isRequested = isRouted && Boolean(labels[`traefik.http.routers.${router}.tls.certresolver`]);
 			hosts.push(...parseHosts(rule).map((host) => { return { host, user: { type: 'app', name }, isRequested }; }));
 		}
 	}
@@ -267,11 +276,12 @@ const list = async () => {
 			return certificates.some((certificate) => { return certificate.domains.some((domain) => { return covers(domain, host); }); });
 		};
 		const waitingHosts = [...new Set(routerHosts.filter((routerHost) => { return routerHost.isRequested && !isCovered(routerHost.host); }).map((routerHost) => { return routerHost.host; }))];
-		const lines = (waitingHosts.length > 0 ? await readTraefikLogs().catch((error) => { log.error('Traefik logs:', error); return []; }) : []);
+		const lines = await readTraefikLogs().catch((error) => { log.error('Traefik logs:', error); return []; });
 		return {
 			certificates: certificates.map((certificate) => {
 				return {
 					...certificate,
+					error: findRenewalError(lines, certificate),
 					usedBy: uniqueUsers(routerHosts
 						.filter((routerHost) => { return certificate.domains.some((domain) => { return covers(domain, routerHost.host); }); })
 						.map((routerHost) => { return routerHost.user; }))
