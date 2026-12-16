@@ -28,6 +28,7 @@ const transfers = new Map();
 const pulling = new Map();
 const newestSnapshots = new Map();
 let isHolder = null;
+let isPromoting = false;
 
 const keyOf = (dataset, nodeId) => {
 	return `${dataset}|${nodeId}`;
@@ -296,6 +297,11 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			await execa('zfs', ['create', '-p', '-o', 'canmount=off', parent]);
 		}
 
+		if (!isExternal && (await holdsVirtualIp() || isPromoting)) {
+			log.warn(`Did not replicate ${dataset} from ${peer.name || peer.address}: this node took over the virtual IP.`);
+			return;
+		}
+
 		const subprocess = execa('syncoid', [
 			'--no-sync-snap',
 			'--no-privilege-elevation',
@@ -409,6 +415,7 @@ const stopClusterTransfers = async () => {
 };
 
 const promoteReplicas = async () => {
+	isPromoting = true;
 	await stopClusterTransfers();
 	const replicas = await listReplicas();
 	if (!replicas.length) {
@@ -442,7 +449,11 @@ const promoteReplicas = async () => {
 const followVirtualIp = async () => {
 	const holds = await holdsVirtualIp();
 	if (holds && isHolder === false) {
-		await promoteReplicas();
+		try {
+			await promoteReplicas();
+		} finally {
+			isPromoting = false;
+		}
 	}
 
 	isHolder = holds;
