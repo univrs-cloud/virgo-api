@@ -22,10 +22,6 @@ const updateSnapshots = async (job, module) => {
 		throw new Error(`Snapshots of ${app.title} cannot be changed.`);
 	}
 
-	if (mode !== 'disabled' && !(await module.hasDatasetMounts(app.name))) {
-		throw new Error(`${app.title} keeps no data to snapshot.`);
-	}
-
 	await module.updateJobProgress(job, `Updating ${app.title} snapshots...`);
 	if (mode) {
 		await sanoid.setMode(`${module.appsDataset}/${app.name}`, mode);

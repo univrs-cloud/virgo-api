@@ -6,7 +6,7 @@ import ini from 'ini';
 import BaseModule from '../base.js';
 import BackupDisk from '../../utils/backup_disk.js';
 import * as sanoid from '../../utils/sanoid.js';
-import { SHARES_CONFIG_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET } from '../../utils/pool.js';
+import { POOL_NAME, SHARES_CONFIG_DIR, APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('share');
@@ -230,6 +230,7 @@ class ShareModule extends BaseModule {
 					comment: value['comment'],
 					path: value['path'],
 					dataset: null,
+					hasDataset: false,
 					snapshotPolicy: null,
 					validUsers: value['valid users']?.split(/[\s,]+/).filter(Boolean),
 					size: 0,
@@ -250,6 +251,7 @@ class ShareModule extends BaseModule {
 					const dataset = datasetByMountpoint.get(value['path']);
 					if (dataset) {
 						share.dataset = dataset.name;
+						share.hasDataset = true;
 						share.snapshotPolicy = snapshotPolicies[dataset.name] ?? null;
 						share.alloc = dataset.referenced ?? 0;
 						share.size = dataset.refquota ?? ((dataset.used ?? 0) + (dataset.available ?? 0));
@@ -262,6 +264,7 @@ class ShareModule extends BaseModule {
 						};
 					} else if (value['path']) {
 						const parent = findParentDataset(value['path']);
+						share.hasDataset = Boolean(parent && ![POOL_NAME, APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET].includes(parent.name));
 						const projectspace = projectspaceByPath.get(value['path']) ?? null;
 						const projectspaceUsed = (projectspace !== null && parent ? projectspaceUsageByDataset.get(parent.name)?.get(projectspace) : undefined);
 						share.alloc = projectspaceUsed ?? 0;

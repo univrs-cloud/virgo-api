@@ -1,10 +1,12 @@
 import fs from 'fs/promises';
+import path from 'path';
 import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
 import BaseModule from '../base.js';
 import { OWNER_UID } from '../../utils/owner.js';
-import { APPS_DIR } from '../../utils/pool.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { APPS_DIR, RECEIVED_SETTINGS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user');
@@ -50,6 +52,14 @@ class UserModule extends BaseModule {
 				this.#emitUsers();
 			})
 			.on('host:storage:prepared', async () => {
+				await this.#loadUsers();
+				this.#emitUsers();
+			})
+			.on('users:received', async () => {
+				await this.#loadUsers();
+				this.#emitUsers();
+			})
+			.on('host:network:virtualIp:updated', async () => {
 				await this.#loadUsers();
 				this.#emitUsers();
 			});
@@ -126,9 +136,32 @@ class UserModule extends BaseModule {
 					}
 					return user;
 				});
+			const received = await this.#readReceivedUsers();
+			if (received.length && !await holdsVirtualIp()) {
+				users = [...users.filter((user) => { return user.isOwner; }), ...received.map((record) => {
+					return {
+						username: record.username,
+						uid: record.uid,
+						fullname: (record.linux?.fullname ?? ''),
+						isOwner: false,
+						isDisabled: Boolean(record.authelia?.disabled),
+						groups: (record.authelia?.groups ?? []),
+						email: (record.authelia?.email ?? null)
+					};
+				})];
+			}
 			this.setState('users', users);
 		} catch (error) {
 			this.setState('users', false);
+		}
+	}
+
+	async #readReceivedUsers() {
+		try {
+			const records = JSON.parse(await fs.readFile(path.join(RECEIVED_SETTINGS_DIR, 'users.json'), 'utf8'));
+			return (Array.isArray(records) ? records : []);
+		} catch (error) {
+			return [];
 		}
 	}
 

@@ -9,6 +9,7 @@ import { createLog } from '../../utils/log.js';
 const log = createLog('host:snapshot_rules');
 
 const REPLICATED_PARENTS = [APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET];
+const REPLICA_PROPERTY = 'univrs:replica-of';
 
 let hostModule = null;
 let syncing = false;
@@ -115,14 +116,32 @@ const sync = async () => {
 	}
 };
 
+const listReplicas = async () => {
+	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${REPLICA_PROPERTY}`, ...REPLICATED_PARENTS], { reject: false });
+	if (exitCode !== 0) {
+		return [];
+	}
+
+	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).filter((dataset) => {
+		const source = dataset.properties?.[REPLICA_PROPERTY]?.value;
+		return (Boolean(source) && source !== '-');
+	}).map((dataset) => { return dataset.name; });
+};
+
 const applyPolicies = async (policies) => {
 	const replicated = await listReplicatedDatasets();
+	const replicas = await listReplicas();
 	for (const policy of policies) {
 		if (!replicated.includes(policy?.dataset) || !sanoid.MODES.includes(policy.mode)) {
 			continue;
 		}
 
 		try {
+			if (replicas.includes(policy.dataset)) {
+				await ((policy.mode === 'enabled' && policy.rule) ? sanoid.setReplica(policy.dataset, policy.rule) : sanoid.setMode(policy.dataset, 'paused'));
+				continue;
+			}
+
 			await sanoid.setMode(policy.dataset, policy.mode);
 			if (policy.mode !== 'disabled' && policy.rule) {
 				await sanoid.setRule(policy.dataset, policy.rule);
@@ -145,7 +164,9 @@ const receive = async (peer, payload) => {
 
 	try {
 		await sanoid.importRules(payload?.rules);
-		await applyPolicies(Array.isArray(payload?.policies) ? payload.policies : []);
+		const policies = (Array.isArray(payload?.policies) ? payload.policies : []);
+		await DataService.setConfiguration('receivedSnapshotPolicies', policies);
+		await applyPolicies(policies);
 	} catch (error) {
 		log.warn(`Could not take the snapshot rules from ${peer.name || peer.address}:`, error);
 		return { status: 'failed', message: 'The snapshot rules could not be applied.' };
@@ -180,6 +201,14 @@ const register = (module) => {
 		})
 		.on('host:discovery:updated', () => {
 			sync();
+		})
+		.on('replication:received', async () => {
+			if (await holdsVirtualIp()) {
+				return;
+			}
+
+			await applyPolicies((await DataService.getConfiguration()).receivedSnapshotPolicies || []);
+			await loadRules(module);
 		});
 };
 

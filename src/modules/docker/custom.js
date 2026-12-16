@@ -13,6 +13,7 @@ import DataService from '../../database/data_service.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import * as sanoid from '../../utils/sanoid.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
 import { createLog } from '../../utils/log.js';
 import { getActivePorts } from '../../utils/port_conflicts.js';
 
@@ -431,6 +432,10 @@ const removeStorage = async (job, module, name, title, dataset) => {
 
 const installCustomApp = async (job, module) => {
 	const { config: request } = job.data;
+	if (!await holdsVirtualIp()) {
+		throw new Error('Apps run only on the node holding the virtual IP.');
+	}
+
 	const title = String(request?.name ?? '').trim().toLowerCase();
 	const name = `${NAME_PREFIX}${title}`;
 	if (!NAME_PATTERN.test(title) || name.length > NAME_MAX_LENGTH) {
@@ -482,7 +487,7 @@ const install = async (job, module, name, title, request) => {
 	}
 	await module.updateJobProgress(job, `Setting up ${title} snapshots...`);
 	try {
-		if (!snapshotRule || !(await module.hasDatasetMounts(name))) {
+		if (!snapshotRule) {
 			await sanoid.setMode(dataset, 'disabled');
 		} else {
 			await sanoid.setMode(dataset, 'enabled');
@@ -510,6 +515,10 @@ const install = async (job, module, name, title, request) => {
 
 const updateCustomApp = async (job, module) => {
 	const { config: request } = job.data;
+	if (!await holdsVirtualIp()) {
+		throw new Error('Apps run only on the node holding the virtual IP.');
+	}
+
 	const name = `${NAME_PREFIX}${String(request?.name ?? '').trim().toLowerCase()}`;
 	return await module.withAppLock(name, () => { return update(job, module, name, request); });
 };

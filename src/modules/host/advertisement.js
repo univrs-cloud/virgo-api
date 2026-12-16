@@ -20,6 +20,7 @@ const CLUSTER_SERVICE_FILE = '/etc/avahi/services/cluster.service';
 const HOSTS_FILE = '/etc/avahi/hosts';
 const SAMBA_PORT = 445;
 const NETBIOS_UNIT = 'nmbd.service';
+const SAMBA_UNIT = 'smbd.service';
 const VIRTUAL_IP_UNIT = 'virgo-virtual-ip.service';
 const SAMBA_CONFIGURATION_FILE = '/etc/samba/smb.conf';
 const SETTLE_INTERVAL_MS = 2000;
@@ -207,8 +208,20 @@ const setNetbios = async (isAnnouncing) => {
 	}
 };
 
+const setSamba = async (isServing) => {
+	const { stdout } = await execa('systemctl', ['is-enabled', SAMBA_UNIT], { reject: false });
+	const isEnabled = (stdout.trim().toLowerCase() === 'enabled');
+	if (isServing && !isEnabled) {
+		log.info('Turning on Samba: this node serves the shares.');
+		await execa('systemctl', ['enable', '--now', SAMBA_UNIT]);
+	} else if (!isServing && isEnabled) {
+		log.info('Turning off Samba: an adopted node without the virtual IP serves no shares.');
+		await execa('systemctl', ['disable', '--now', SAMBA_UNIT]);
+	}
+};
+
 const announceCluster = async () => {
-	const { virtualIp } = await DataService.getConfiguration();
+	const { virtualIp, peers } = await DataService.getConfiguration();
 	const { hostname, domainName } = await readIdentity();
 	const labels = domainName.split('.');
 	const name = (labels.length >= 3 ? labels[0] : hostname).toLowerCase();
@@ -216,6 +229,7 @@ const announceCluster = async () => {
 
 	const isAnnouncing = Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
 	await setNetbios(isAnnouncing);
+	await setSamba(isAnnouncing || !(peers || []).length);
 	if (isAnnouncing && !await isSambaListening(virtualIp.address)) {
 		log.info(`Restarting Samba to serve the shares on ${virtualIp.address}.`);
 		await execa('systemctl', ['try-restart', 'smbd.service']);
@@ -286,6 +300,9 @@ const register = (module) => {
 			advertise();
 		})
 		.on('shares:updated', () => {
+			advertise();
+		})
+		.on('host:peers:updated', () => {
 			advertise();
 		});
 };

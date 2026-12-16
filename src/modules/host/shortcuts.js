@@ -5,7 +5,7 @@ import * as discovery from './discovery.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
 import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcuts.js';
-import { CONFIG_ASSETS_DIR } from '../../utils/pool.js';
+import { CONFIG_ASSETS_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:shortcuts');
@@ -19,6 +19,7 @@ let hostModule = null;
 let syncing = false;
 let syncAgain = false;
 const sent = new Map();
+const sentExternal = new Map();
 
 const describe = (shortcut) => {
 	return {
@@ -52,11 +53,15 @@ const sync = async () => {
 	try {
 		do {
 			syncAgain = false;
-			const { peers } = await DataService.getConfiguration();
-			if (!(peers || []).length || !await holdsVirtualIp()) {
+			const { peers, externalPeers } = await DataService.getConfiguration();
+			const recipients = (externalPeers || []).filter((peer) => { return peer.role === 'recipient'; });
+			if ((!(peers || []).length && !recipients.length) || !await holdsVirtualIp()) {
 				sent.clear();
+				sentExternal.clear();
 				continue;
 			}
+
+			await sendToExternal(recipients);
 
 			const visible = new Set(discovery.discover().map((node) => { return node.id; }));
 			sent.forEach((digest, peerId) => {
@@ -81,6 +86,35 @@ const sync = async () => {
 		log.warn('Could not send the cluster shortcuts:', error);
 	} finally {
 		syncing = false;
+	}
+};
+
+const readIcons = async (shortcuts) => {
+	const icons = {};
+	for (const icon of shortcuts.map((shortcut) => { return shortcut.icon; }).filter(Boolean)) {
+		try {
+			icons[icon] = (await fs.readFile(path.join(ICONS_DIR, icon))).toString('base64');
+		} catch (error) {
+			log.warn(`Could not read the icon ${icon}:`, error);
+		}
+	}
+
+	return icons;
+};
+
+const sendToExternal = async (recipients) => {
+	const shortcuts = await readClusterShortcuts();
+	const payload = { shortcuts, icons: await readIcons(shortcuts) };
+	const digest = JSON.stringify(payload);
+	for (const peer of recipients.filter((entry) => { return sentExternal.get(entry.id) !== digest; })) {
+		sentExternal.set(peer.id, digest);
+		try {
+			await hostModule.getPlugin('peer').call(peer.id, 'shortcuts:sync', payload);
+			log.info(`Sent the cluster shortcuts to the external node ${peer.name || peer.address}.`);
+		} catch (error) {
+			sentExternal.delete(peer.id);
+			log.warn(`Could not send the cluster shortcuts to the external node ${peer.name || peer.address}:`, error);
+		}
 	}
 };
 
@@ -174,6 +208,27 @@ const receive = async (peer, payload) => {
 	return { status: 'ok' };
 };
 
+const keep = async (peer, payload) => {
+	const directory = path.join(REPLICAS_SETTINGS_DIR, peer.id);
+	const iconsDirectory = path.join(directory, 'shortcuts');
+	const shortcuts = readIncoming(payload);
+	try {
+		await fs.mkdir(iconsDirectory, { recursive: true, mode: 0o700 });
+		for (const icon of shortcuts.map((shortcut) => { return shortcut.icon; }).filter(Boolean)) {
+			if (typeof payload.icons?.[icon] === 'string') {
+				await fs.writeFile(path.join(iconsDirectory, icon), Buffer.from(payload.icons[icon], 'base64'));
+			}
+		}
+
+		await fs.writeFile(path.join(directory, 'shortcuts.json'), `${JSON.stringify(shortcuts, null, '\t')}\n`, 'utf8');
+	} catch (error) {
+		log.warn(`Could not keep the shortcuts from ${peer.name || peer.address}:`, error);
+		return { status: 'failed', message: 'The shortcuts could not be kept.' };
+	}
+
+	return { status: 'ok' };
+};
+
 const readIcon = async (payload) => {
 	const icon = String(payload?.icon || '');
 	if (!ICON_PATTERN.test(icon)) {
@@ -197,6 +252,9 @@ const register = (module) => {
 		.on('host:peers:updated', () => {
 			sync();
 		})
+		.on('host:peers:external:updated', () => {
+			sync();
+		})
 		.on('host:network:virtualIp:updated', () => {
 			sync();
 		})
@@ -209,5 +267,6 @@ export default {
 	name: 'shortcuts',
 	register,
 	receive,
+	keep,
 	readIcon
 };

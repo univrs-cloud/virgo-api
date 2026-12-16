@@ -10,6 +10,8 @@ const FOLDER_DATASET_PATTERN = new RegExp(`^${FOLDERS_DATASET}/[^/\\0]+$`);
 const BACKUP_DISKS_DATASET = `${POOL_NAME}/time_capsule`;
 const BACKUP_DISKS_DIR = '/time_capsule';
 const CONFIG_ASSETS_DIR = `${POOL_SETTINGS_DIR}/assets/img`;
+const RECEIVED_SETTINGS_DIR = `${POOL_SETTINGS_DIR}/received`;
+const REPLICAS_SETTINGS_DIR = `${POOL_SETTINGS_DIR}/replicas`;
 const TRAEFIK_DIR = `${APPS_DIR}/traefik`;
 const IMAGES_PROPERTY = 'univrs:images';
 const SCOPE_PROPERTY = 'univrs:scope';
@@ -27,6 +29,8 @@ export {
 	BACKUP_DISKS_DATASET,
 	BACKUP_DISKS_DIR,
 	CONFIG_ASSETS_DIR,
+	RECEIVED_SETTINGS_DIR,
+	REPLICAS_SETTINGS_DIR,
 	TRAEFIK_DIR,
 	IMAGES_PROPERTY,
 	SCOPE_PROPERTY,

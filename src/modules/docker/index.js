@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import camelcaseKeys from 'camelcase-keys';
 import * as yaml from 'js-yaml';
+import { execa } from 'execa';
 import config from '../../../config.js';
 import BaseModule from '../base.js';
 import DataService from '../../database/data_service.js';
@@ -262,16 +263,6 @@ class DockerModule extends BaseModule {
 		}
 	}
 
-	async hasDatasetMounts(appName) {
-		const containers = camelcaseKeys(await docker.listContainers({ all: true }), { deep: true });
-		const prefix = `${this.appsDir}/${appName}/`.toLowerCase();
-		return containers.some((container) => {
-			return String(container.labels?.comDockerComposeProject ?? '').toLowerCase() === String(appName).toLowerCase() && this.toArray(container.mounts).some((mount) => {
-				return String(mount.source ?? '').toLowerCase().startsWith(prefix);
-			});
-		});
-	}
-
 	/** The available app updates grouped per app for remote consumers (the fleet), which only ever see
 	 * this node through what it reports: `[{ name, title, services, nextcloudApps }]`, or false while unknown. The
 	 * local `updates` state stays a flat container list, since that is what this node's own pages
@@ -323,8 +314,11 @@ class DockerModule extends BaseModule {
 		try {
 			const configured = await DataService.getConfigured();
 			const apps = configured.filter((entry) => { return entry.type === 'app'; });
+			const { stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', 'name', this.appsDataset], { reject: false });
+			const datasets = Object.keys(JSON.parse(zfsList || '{}')?.datasets || {});
 			for (const entry of apps) {
 				entry.dataset = `${this.appsDataset}/${entry.name}`;
+				entry.hasDataset = datasets.includes(entry.dataset);
 			}
 			const policies = await sanoid.getPolicies(apps.map((entry) => { return entry.dataset; }));
 			for (const entry of apps) {

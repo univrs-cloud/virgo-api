@@ -7,11 +7,13 @@ const CONF_FILE = '/etc/sanoid/sanoid.conf';
 const TEMPLATE_PREFIX = 'template_';
 const MODES = ['enabled', 'paused', 'disabled'];
 const MODE_TEMPLATES = { paused: 'paused', disabled: 'ignore' };
+const REPLICA_TEMPLATE = 'replica';
 const TEMPLATES = {
 	paused: { autosnap: 'no', autoprune: 'no' },
+	replica: { autosnap: 'no', autoprune: 'yes' },
 	ignore: { frequently: '0', hourly: '0', daily: '0', weekly: '0', monthly: '0', yearly: '0', autosnap: 'no', autoprune: 'yes' }
 };
-const RESERVED_TEMPLATES = ['default', 'paused', 'ignore', 'backup'];
+const RESERVED_TEMPLATES = ['default', 'paused', 'ignore', 'backup', 'replica'];
 const DEFAULTS = { autosnap: 'yes', autoprune: 'yes', frequently: '0', hourly: '48', daily: '90', weekly: '0', monthly: '6', yearly: '0' };
 const RETENTION_KEYS = ['frequently', 'hourly', 'daily', 'weekly', 'monthly', 'yearly'];
 const RULE_KEYS = ['frequently', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'autosnap', 'autoprune', 'pre_snapshot_script', 'no_inconsistent_snapshot'];
@@ -593,6 +595,51 @@ const setRule = (dataset, rule) => {
 	});
 };
 
+const setReplica = (dataset, rule) => {
+	return serialize(async () => {
+		const sections = await read();
+		const template = findSection(sections, `${TEMPLATE_PREFIX}${rule}`);
+		if (!template || isReserved(rule)) {
+			throw new Error(`The rule "${rule}" no longer exists.`);
+		}
+
+		const section = findSection(sections, dataset);
+		const next = sections
+			.filter((current) => { return current !== section; })
+			.map((current) => {
+				const name = current.name.toLowerCase().slice(TEMPLATE_PREFIX.length);
+				return (isTemplate(current) && Object.hasOwn(TEMPLATES, name) ? { name: current.name, values: { ...TEMPLATES[name] } } : current);
+			});
+		if (!findSection(next, `${TEMPLATE_PREFIX}${REPLICA_TEMPLATE}`)) {
+			next.push({ name: `${TEMPLATE_PREFIX}${REPLICA_TEMPLATE}`, values: { ...TEMPLATES[REPLICA_TEMPLATE] } });
+		}
+		next.push({ name: dataset, values: { use_template: [template.name.slice(TEMPLATE_PREFIX.length), REPLICA_TEMPLATE].join(',') } });
+		await writeIfChanged(sections, next);
+	});
+};
+
+const setPruning = (dataset, retention) => {
+	return serialize(async () => {
+		if (!RETENTION_KEYS.every((key) => { return Number.isInteger(retention?.[key]) && retention[key] >= 0; })) {
+			throw new Error(`The retention for ${dataset} is not complete.`);
+		}
+
+		const sections = await read();
+		const section = findSection(sections, dataset);
+		const next = sections
+			.filter((current) => { return current !== section; })
+			.map((current) => {
+				const name = current.name.toLowerCase().slice(TEMPLATE_PREFIX.length);
+				return (isTemplate(current) && Object.hasOwn(TEMPLATES, name) ? { name: current.name, values: { ...TEMPLATES[name] } } : current);
+			});
+		if (!findSection(next, `${TEMPLATE_PREFIX}${REPLICA_TEMPLATE}`)) {
+			next.push({ name: `${TEMPLATE_PREFIX}${REPLICA_TEMPLATE}`, values: { ...TEMPLATES[REPLICA_TEMPLATE] } });
+		}
+		next.push({ name: dataset, values: { use_template: REPLICA_TEMPLATE, ...Object.fromEntries(RETENTION_KEYS.map((key) => { return [key, String(retention[key])]; })) } });
+		await writeIfChanged(sections, next);
+	});
+};
+
 const setValues = (dataset, values) => {
 	return serialize(async () => {
 		const sections = await read();
@@ -632,4 +679,4 @@ const removeSection = (dataset) => {
 	});
 };
 
-export { MODES, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setValues, addSection, removeSection };
+export { MODES, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setReplica, setPruning, setValues, addSection, removeSection };

@@ -38,8 +38,8 @@ const PEER_ROUTE_PREFIX = 'peer.';
 const PIHOLE_DNSMASQ_PATH = `${APPS_DIR}/pihole/dnsmasq.d`;
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
-const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'external:link', 'external:forget'];
-const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync', 'shortcuts:sync', 'shortcuts:icon'];
+const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'replication:pull', 'replication:status', 'shortcuts:sync', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'external:link', 'external:forget'];
+const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync', 'shortcuts:sync', 'shortcuts:icon', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'replication:status'];
 const SSH_PORT = 22;
 const REACH_TIMEOUT_MS = 5000;
 const EXTERNAL_REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -914,12 +914,70 @@ const attachNamespace = () => {
 			const identity = await hostModule?.getPlugin('replication')?.exchange(connection.identity.peer.id, payload);
 			respond(identity ? { status: 'ok', ...identity, clock: await loadClock() } : { status: 'failed', message: 'Could not prepare replication.' });
 		});
+		handle('replication:pull', async (payload, respond) => {
+			const sender = connection.identity.peer;
+			if (connection.identity.external && sender.role !== 'source') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const answer = (await hostModule?.getPlugin('replication_transfers')?.pull(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not start the replication.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
+		handle('replication:status', async (payload, respond) => {
+			const sender = connection.identity.peer;
+			if (connection.identity.external && sender.role !== 'recipient') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const answer = (await hostModule?.getPlugin('replication_transfers')?.receiveStatus(sender, payload)) || { status: 'failed', message: 'Could not take the replication status.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
 		handle('snapshotRules:sync', async (payload, respond) => {
 			const answer = (await hostModule?.getPlugin('snapshot_rules')?.receive(connection.identity.peer, payload)) || { status: 'failed', message: 'Could not take the snapshot rules.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('shortcuts:sync', async (payload, respond) => {
-			const answer = (await hostModule?.getPlugin('shortcuts')?.receive(connection.identity.peer, payload)) || { status: 'failed', message: 'Could not take the shortcuts.' };
+			const sender = connection.identity.peer;
+			if (connection.identity.external && sender.role !== 'source') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const shortcuts = hostModule?.getPlugin('shortcuts');
+			const answer = (await (connection.identity.external ? shortcuts?.keep(sender, payload) : shortcuts?.receive(sender, payload))) || { status: 'failed', message: 'Could not take the shortcuts.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
+		handle('cluster:settings:sync', async (payload, respond) => {
+			const sender = connection.identity.peer;
+			if (connection.identity.external && sender.role !== 'source') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const settings = hostModule?.getPlugin('cluster_settings');
+			const answer = (await (connection.identity.external ? settings?.keep(sender, payload) : settings?.receive(sender, payload))) || { status: 'failed', message: 'Could not take the apps and share settings.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
+		handle('cluster:settings:asset', async (payload, respond) => {
+			if (connection.identity.external && connection.identity.peer.role !== 'recipient') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const answer = (await hostModule?.getPlugin('cluster_settings')?.readAsset(payload)) || { status: 'failed', message: 'No such icon.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
+		handle('users:sync', async (payload, respond) => {
+			const sender = connection.identity.peer;
+			if (connection.identity.external && sender.role !== 'source') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const users = hostModule?.getPlugin('users');
+			const answer = (await (connection.identity.external ? users?.keep(sender, payload) : users?.receive(sender, payload))) || { status: 'failed', message: 'Could not take the users.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('shortcuts:icon', async (payload, respond) => {

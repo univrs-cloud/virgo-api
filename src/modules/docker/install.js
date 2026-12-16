@@ -10,6 +10,8 @@ import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
 import { isCoreApp } from '../../utils/core_apps.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { NODE_SCOPE } from '../../utils/pool.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { createLog } from '../../utils/log.js';
 import { formatPortConflicts, getPortConflicts } from '../../utils/port_conflicts.js';
@@ -48,6 +50,10 @@ const installApp = async (job, module) => {
 	const template = templates.find((template) => { return template.name === config?.name; });
 	if (!template) {
 		throw new Error(`App template not found.`);
+	}
+
+	if (template.scope?.toLowerCase() !== NODE_SCOPE && !await holdsVirtualIp()) {
+		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 
 	const { name, title } = instanceOf(template, templates, config?.env);
@@ -148,9 +154,7 @@ const install = async (job, module, template, name, title) => {
 
 	try {
 		const policies = await sanoid.getPolicies([dataset]);
-		if (!(await module.hasDatasetMounts(name))) {
-			await sanoid.setMode(dataset, 'disabled');
-		} else if (policies[dataset]?.mode === 'paused' && !existingApp) {
+		if (policies[dataset]?.mode === 'paused' && !existingApp) {
 			await sanoid.setMode(dataset, 'enabled');
 		}
 	} catch (error) {

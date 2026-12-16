@@ -154,6 +154,7 @@ const regenerateRecoveryCodes = async (config, socket, module) => {
 
 	const recoveryCodes = await twoFactor.createRecoveryCodes(socket.username);
 	await load(module);
+	module.eventEmitter.emit('users:updated');
 	return { status: 'succeeded', recoveryCodes };
 };
 

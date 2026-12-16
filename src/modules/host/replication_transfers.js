@@ -1,0 +1,476 @@
+import { execa } from 'execa';
+import DataService from '../../database/data_service.js';
+import * as sanoid from '../../utils/sanoid.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { POOL_NAME, APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET, SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
+import { createLog } from '../../utils/log.js';
+
+const log = createLog('host:replication_transfers');
+
+const SSH_CONFIG_PATH = '/etc/virgo-replication/ssh_config';
+const REPLICAS_DATASET = `${POOL_NAME}/replicas`;
+const REPLICA_PROPERTY = 'univrs:replica-of';
+const REPLICATED_PARENTS = [APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET];
+const NAME_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+const SIZE_PATTERN = /\(~ ([0-9.]+) (KB|MB|GB)(?: remaining)?\)/;
+const SIZE_UNITS = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
+const CHECK_INTERVAL_MS = 60000;
+const RETRY_AFTER_FAILURE_MS = 10 * 60000;
+const RETRY_AFTER_INTERRUPTION_MS = 3 * 60000;
+const SILENCE_LIMIT_MS = 10 * 60000;
+const BEHIND_AFTER_MS = 24 * 3600000;
+const PROGRESS_REPORT_MS = 5000;
+
+let hostModule = null;
+let checking = false;
+let checkAgain = false;
+const transfers = new Map();
+const pulling = new Map();
+const newestSnapshots = new Map();
+let isHolder = null;
+
+const keyOf = (dataset, nodeId) => {
+	return `${dataset}|${nodeId}`;
+};
+
+const isReplicableDataset = (dataset) => {
+	if (typeof dataset !== 'string') {
+		return false;
+	}
+
+	const parent = REPLICATED_PARENTS.find((entry) => { return dataset.startsWith(`${entry}/`); });
+	const name = (parent ? dataset.slice(parent.length + 1) : '');
+	return (Boolean(parent) && NAME_PATTERN.test(name));
+};
+
+const readNodes = async () => {
+	const { peers, externalPeers } = await DataService.getConfiguration();
+	return [
+		...(peers || []).map((peer) => { return { ...peer, isExternal: false }; }),
+		...(externalPeers || []).map((peer) => { return { ...peer, isExternal: true }; })
+	];
+};
+
+const readTargets = async () => {
+	return (await DataService.getConfiguration()).replicationTargets || [];
+};
+
+const readRecords = async () => {
+	return (await DataService.getConfiguration()).replicationRecords || [];
+};
+
+const saveRecord = async (record) => {
+	const records = await readRecords();
+	await DataService.setConfiguration('replicationRecords', [...records.filter((entry) => { return keyOf(entry.dataset, entry.nodeId) !== keyOf(record.dataset, record.nodeId); }), record]);
+};
+
+const readSnapshots = async (dataset) => {
+	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-t', 'snapshot', '-j', '--json-int', '-o', 'name,creation', '-d', '1', dataset], { reject: false });
+	if (exitCode !== 0) {
+		return [];
+	}
+
+	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).map((snapshot) => {
+		return { name: snapshot.name.slice(snapshot.name.indexOf('@') + 1), createdAt: snapshot.properties?.creation?.value * 1000 };
+	}).sort((a, b) => { return a.createdAt - b.createdAt; });
+};
+
+const readProperty = async (dataset, property) => {
+	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', property, dataset], { reject: false });
+	return (exitCode === 0 ? JSON.parse(zfsGet || '{}')?.datasets?.[dataset]?.properties?.[property]?.value ?? null : null);
+};
+
+const isNodeScoped = async (dataset) => {
+	return ((await readProperty(dataset, SCOPE_PROPERTY)) || '').toLowerCase() === NODE_SCOPE;
+};
+
+const publish = async () => {
+	const targets = await readTargets();
+	const records = await readRecords();
+	const replications = {};
+	const pairs = [
+		...targets.map((target) => { return { ...target, isEnabled: true }; }),
+		...records.filter((record) => { return !targets.some((target) => { return keyOf(target.dataset, target.nodeId) === keyOf(record.dataset, record.nodeId); }); }).map((record) => { return { dataset: record.dataset, nodeId: record.nodeId, isEnabled: false }; })
+	];
+	for (const pair of pairs) {
+		const record = records.find((entry) => { return keyOf(entry.dataset, entry.nodeId) === keyOf(pair.dataset, pair.nodeId); });
+		const transfer = (pair.isEnabled ? transfers.get(keyOf(pair.dataset, pair.nodeId)) : null);
+		replications[pair.dataset] = [...(replications[pair.dataset] || []), {
+			nodeId: pair.nodeId,
+			isEnabled: pair.isEnabled,
+			state: (transfer?.state || (record?.lastSucceededAt ? 'succeeded' : 'pending')),
+			sent: (transfer?.sent ?? null),
+			total: (transfer?.total ?? null),
+			error: (transfer?.error ?? null),
+			lastAttemptAt: (transfer?.lastAttemptAt ?? null),
+			nextAttemptAt: (transfer?.nextAttemptAt ?? null),
+			lastSucceededAt: (record?.lastSucceededAt ?? null),
+			oldestSnapshotAt: (record?.oldestSnapshotAt ?? null),
+			isBehind: Boolean(record?.lastSucceededAt && newestSnapshots.get(pair.dataset)?.createdAt - record.lastSucceededAt > BEHIND_AFTER_MS)
+		}];
+	}
+	hostModule.setState('replications', replications);
+	hostModule.emitChanged('host:replications', replications, { audience: 'admin' });
+};
+
+const forgetRemovedNodes = async () => {
+	const { peers, externalPeers, replicationTargets, replicationRecords } = await DataService.getConfiguration();
+	const nodeIds = [...(peers || []), ...(externalPeers || [])].filter((node) => { return node.role !== 'source'; }).map((node) => { return node.id; });
+	const targets = (replicationTargets || []);
+	const records = (replicationRecords || []);
+	const keptTargets = targets.filter((target) => { return nodeIds.includes(target.nodeId); });
+	const keptRecords = records.filter((record) => { return nodeIds.includes(record.nodeId); });
+	if (keptTargets.length !== targets.length) {
+		await DataService.setConfiguration('replicationTargets', keptTargets);
+	}
+
+	if (keptRecords.length !== records.length) {
+		await DataService.setConfiguration('replicationRecords', keptRecords);
+	}
+
+	transfers.forEach((transfer, key) => {
+		if (!nodeIds.includes(key.slice(key.lastIndexOf('|') + 1))) {
+			transfers.delete(key);
+		}
+	});
+	await publish();
+};
+
+const request = async (target, node) => {
+	const key = keyOf(target.dataset, target.nodeId);
+	const now = Date.now();
+	transfers.set(key, { state: 'running', sent: 0, total: 0, lastAttemptAt: now, updatedAt: now });
+	await publish();
+	try {
+		await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset });
+		log.info(`Asked ${node.name || node.address} to replicate ${target.dataset}.`);
+	} catch (error) {
+		log.warn(`Could not ask ${node.name || node.address} to replicate ${target.dataset}:`, error);
+		transfers.set(key, { state: 'failed', error: error.message, lastAttemptAt: now, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+		await publish();
+	}
+};
+
+const check = async () => {
+	if (checking) {
+		checkAgain = true;
+		return;
+	}
+
+	checking = true;
+	try {
+		do {
+			checkAgain = false;
+			const targets = await readTargets();
+			const records = await readRecords();
+			const nodes = await readNodes();
+			const datasets = [...new Set(targets.map((target) => { return target.dataset; }))];
+			const policies = await sanoid.getPolicies(datasets);
+			const now = Date.now();
+			for (const target of targets) {
+				const key = keyOf(target.dataset, target.nodeId);
+				const transfer = transfers.get(key);
+				const node = nodes.find((entry) => { return entry.id === target.nodeId; });
+				if (!node) {
+					continue;
+				}
+
+				if (transfer?.state === 'running') {
+					if (now - transfer.updatedAt > SILENCE_LIMIT_MS) {
+						transfers.set(key, { state: 'failed', error: `${node.name || node.address} stopped answering.`, lastAttemptAt: transfer.lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+					}
+					continue;
+				}
+
+				if (policies[target.dataset] && policies[target.dataset].mode !== 'enabled') {
+					transfers.set(key, { state: 'paused', updatedAt: now });
+					continue;
+				}
+
+				const newest = (await readSnapshots(target.dataset)).at(-1);
+				newestSnapshots.set(target.dataset, newest);
+				const record = records.find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
+				if (!newest) {
+					transfers.set(key, { state: 'pending', updatedAt: now });
+					continue;
+				}
+
+				if (record?.lastSnapshot === newest.name) {
+					transfers.set(key, { state: 'succeeded', updatedAt: now });
+					continue;
+				}
+
+				if (transfer?.nextAttemptAt > now) {
+					continue;
+				}
+
+				await request(target, node);
+			}
+			await publish();
+		} while (checkAgain);
+	} catch (error) {
+		log.warn('Could not check replication:', error);
+	} finally {
+		checking = false;
+	}
+};
+
+const toggle = async (config, socket, module) => {
+	const { dataset, nodeId, isEnabled } = config || {};
+	if (!isReplicableDataset(dataset) || await isNodeScoped(dataset) || await readProperty(dataset, REPLICA_PROPERTY) !== '-') {
+		return { status: 'failed', message: 'This cannot be replicated.' };
+	}
+
+	if (dataset.startsWith(`${APPS_DATASET}/`) && !await DataService.hasApplication(dataset.slice(APPS_DATASET.length + 1))) {
+		return { status: 'failed', message: 'Apps not installed through this node cannot be replicated.' };
+	}
+
+	const node = (await readNodes()).find((entry) => { return entry.id === nodeId && entry.role !== 'source'; });
+	if (!node) {
+		return { status: 'failed', message: 'That node is no longer adopted.' };
+	}
+
+	const targets = (await readTargets()).filter((target) => { return keyOf(target.dataset, target.nodeId) !== keyOf(dataset, nodeId); });
+	await DataService.setConfiguration('replicationTargets', (isEnabled ? [...targets, { dataset, nodeId }] : targets));
+	transfers.delete(keyOf(dataset, nodeId));
+	log.info(`Replication of ${dataset} to ${node.name || node.address} turned ${(isEnabled ? 'on' : 'off')}.`);
+	await publish();
+	check();
+	return { status: 'succeeded' };
+};
+
+const receiveStatus = async (peer, payload) => {
+	const { dataset, state } = payload || {};
+	const key = keyOf(dataset, peer.id);
+	if (!(await readTargets()).some((target) => { return keyOf(target.dataset, target.nodeId) === key; })) {
+		return { status: 'failed', message: 'This node does not replicate that to you.' };
+	}
+
+	const now = Date.now();
+	const lastAttemptAt = (transfers.get(key)?.lastAttemptAt ?? now);
+	if (state === 'running') {
+		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), lastAttemptAt, updatedAt: now });
+	} else if (state === 'succeeded') {
+		await saveRecord({ dataset, nodeId: peer.id, lastSucceededAt: now, lastSnapshot: payload.lastSnapshot, oldestSnapshotAt: (Number(payload.oldestSnapshotAt) || null) });
+		transfers.set(key, { state, updatedAt: now });
+		log.info(`${peer.name || peer.address} replicated ${dataset}.`);
+	} else if (state === 'interrupted') {
+		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_INTERRUPTION_MS, updatedAt: now });
+		log.warn(`Replication of ${dataset} to ${peer.name || peer.address} was interrupted: ${payload.error}`);
+	} else {
+		transfers.set(key, { state: 'failed', error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+		log.warn(`Replication of ${dataset} to ${peer.name || peer.address} failed: ${payload.error}`);
+	}
+
+	await publish();
+	if (state === 'succeeded') {
+		check();
+	}
+
+	return { status: 'ok' };
+};
+
+const report = async (peer, dataset, status) => {
+	try {
+		await hostModule.getPlugin('peer').call(peer.id, 'replication:status', { dataset, ...status });
+	} catch (error) {
+		log.warn(`Could not tell ${peer.name || peer.address} how replicating ${dataset} went:`, error);
+	}
+};
+
+const localDatasetOf = (peer, isExternal, dataset) => {
+	return (isExternal ? `${REPLICAS_DATASET}/${peer.id}/${dataset.slice(POOL_NAME.length + 1)}` : dataset);
+};
+
+const transfer = async (peer, isExternal, dataset, running) => {
+	const local = localDatasetOf(peer, isExternal, dataset);
+	const parent = local.slice(0, local.lastIndexOf('/'));
+	let sent = 0;
+	let total = 0;
+	let reportedAt = 0;
+	let reporting = Promise.resolve();
+	let isReporting = false;
+	let error = '';
+	try {
+		if (await readProperty(parent, 'name') === null) {
+			await execa('zfs', ['create', '-p', '-o', 'canmount=off', parent]);
+		}
+
+		const subprocess = execa('syncoid', [
+			'--no-sync-snap',
+			'--no-privilege-elevation',
+			`--sshconfig=${SSH_CONFIG_PATH}`,
+			'--pv-options=-n -b',
+			`--recvoptions=${[...(isExternal ? ['u', 'o canmount=noauto'] : []), `o ${REPLICA_PROPERTY}=${peer.id}`].join(' ')}`,
+			`${peer.id}:${dataset}`,
+			local
+		], { reject: false, detached: true });
+		running.subprocess = subprocess;
+		subprocess.stdout.on('data', (chunk) => {
+			const match = chunk.toString().match(SIZE_PATTERN);
+			if (match) {
+				total = Math.round(Number(match[1]) * SIZE_UNITS[match[2]]);
+				sent = 0;
+			}
+		});
+		subprocess.stderr.on('data', (chunk) => {
+			for (const line of chunk.toString().split('\n')) {
+				if (/^\d+$/.test(line.trim())) {
+					sent = Number(line.trim());
+				} else if (line.trim()) {
+					error = line.trim();
+				}
+			}
+
+			if (!isReporting && Date.now() - reportedAt > PROGRESS_REPORT_MS) {
+				reportedAt = Date.now();
+				isReporting = true;
+				reporting = report(peer, dataset, { state: 'running', sent, total: Math.max(total, sent) }).finally(() => { isReporting = false; });
+			}
+		});
+		const { exitCode } = await subprocess;
+		await reporting;
+		if (exitCode === 0) {
+			hostModule.eventEmitter.emit('replication:received');
+			const snapshots = await readSnapshots(local);
+			await report(peer, dataset, { state: 'succeeded', lastSnapshot: (snapshots.at(-1)?.name || ''), oldestSnapshotAt: (snapshots[0]?.createdAt || null) });
+			return;
+		}
+
+		const token = await readProperty(local, 'receive_resume_token');
+		if (token && token !== '-') {
+			await report(peer, dataset, { state: 'interrupted', sent, total: Math.max(total, sent), error: `The connection to ${peer.name || peer.address} dropped.` });
+			return;
+		}
+
+		log.warn(`Replicating ${dataset} from ${peer.name || peer.address} failed: ${error}`);
+		await report(peer, dataset, { state: 'failed', error: 'The replication did not finish.' });
+	} catch (caught) {
+		log.warn(`Replicating ${dataset} from ${peer.name || peer.address} failed:`, caught);
+		await reporting;
+		await report(peer, dataset, { state: 'failed', error: 'The replication did not finish.' });
+	}
+};
+
+const pull = async (peer, isExternal, payload) => {
+	const dataset = payload?.dataset;
+	if (!isReplicableDataset(dataset)) {
+		return { status: 'failed', message: 'That cannot be replicated.' };
+	}
+
+	if (!isExternal && await holdsVirtualIp()) {
+		return { status: 'failed', message: 'This node holds the virtual IP and takes no replication from the cluster.' };
+	}
+
+	const local = localDatasetOf(peer, isExternal, dataset);
+	const owner = await readProperty(local, REPLICA_PROPERTY);
+	if (owner !== null && owner !== peer.id) {
+		if (isExternal) {
+			return { status: 'failed', message: 'This node already has its own data with the same name.' };
+		}
+
+		log.warn(`${local} becomes a replica of ${peer.name || peer.address}, which holds the virtual IP; changes made here since the last common snapshot are dropped.`);
+		await execa('zfs', ['set', `${REPLICA_PROPERTY}=${peer.id}`, local]);
+	}
+
+	const key = keyOf(dataset, peer.id);
+	if (!pulling.has(key)) {
+		const running = { isExternal, subprocess: null, promise: null };
+		pulling.set(key, running);
+		running.promise = transfer(peer, isExternal, dataset, running).finally(() => { pulling.delete(key); });
+	}
+
+	return { status: 'ok' };
+};
+
+const listReplicas = async () => {
+	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${REPLICA_PROPERTY}`, ...REPLICATED_PARENTS], { reject: false });
+	if (exitCode !== 0) {
+		return [];
+	}
+
+	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).filter((dataset) => {
+		const source = dataset.properties?.[REPLICA_PROPERTY]?.value;
+		return (Boolean(source) && source !== '-');
+	}).map((dataset) => { return dataset.name; });
+};
+
+const stopClusterTransfers = async () => {
+	const running = [...pulling.values()].filter((entry) => { return !entry.isExternal; });
+	for (const entry of running.filter((item) => { return item.subprocess?.pid; })) {
+		try {
+			process.kill(-entry.subprocess.pid, 'SIGTERM');
+		} catch (error) {
+			log.warn('Could not stop a replication that was still running:', error);
+		}
+	}
+
+	await Promise.allSettled(running.map((entry) => { return entry.promise; }));
+};
+
+const promoteReplicas = async () => {
+	await stopClusterTransfers();
+	const replicas = await listReplicas();
+	if (!replicas.length) {
+		return;
+	}
+
+	log.info(`This node took over the virtual IP; ${replicas.length} replicated datasets become its own.`);
+	const policies = ((await DataService.getConfiguration()).receivedSnapshotPolicies || []);
+	for (const dataset of replicas) {
+		try {
+			const token = await readProperty(dataset, 'receive_resume_token');
+			if (token && token !== '-') {
+				await execa('zfs', ['receive', '-A', dataset]);
+			}
+
+			await execa('zfs', ['inherit', REPLICA_PROPERTY, dataset]);
+			const policy = policies.find((entry) => { return entry?.dataset === dataset; });
+			await sanoid.setMode(dataset, (sanoid.MODES.includes(policy?.mode) ? policy.mode : 'enabled'));
+			if (policy?.mode !== 'disabled' && policy?.rule) {
+				await sanoid.setRule(dataset, policy.rule);
+			}
+		} catch (error) {
+			log.error(`Could not make ${dataset} this node's own:`, error);
+		}
+	}
+
+	hostModule.eventEmitter.emit('configured:updated');
+	hostModule.eventEmitter.emit('shares:updated');
+};
+
+const followVirtualIp = async () => {
+	const holds = await holdsVirtualIp();
+	if (holds && isHolder === false) {
+		await promoteReplicas();
+	}
+
+	isHolder = holds;
+};
+
+const register = (module) => {
+	hostModule = module;
+	holdsVirtualIp().then((holds) => { isHolder = holds; });
+	forgetRemovedNodes().then(check);
+	setInterval(check, CHECK_INTERVAL_MS);
+	module.eventEmitter
+		.on('host:peers:updated', () => {
+			forgetRemovedNodes();
+		})
+		.on('host:peers:external:updated', () => {
+			forgetRemovedNodes();
+		})
+		.on('host:network:virtualIp:updated', () => {
+			followVirtualIp();
+		});
+};
+
+export default {
+	name: 'replication_transfers',
+	register,
+	pull,
+	receiveStatus,
+	commands: {
+		'host:replications:toggle': { handler: toggle }
+	}
+};

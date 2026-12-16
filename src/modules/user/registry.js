@@ -5,7 +5,8 @@ import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { POOL_NAME, POOL_SETTINGS_DIR } from '../../utils/pool.js';
+import * as twoFactor from '../../utils/two_factor.js';
+import { POOL_NAME, POOL_SETTINGS_DIR, RECEIVED_SETTINGS_DIR } from '../../utils/pool.js';
 import { OWNER_UID } from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
@@ -13,6 +14,8 @@ const log = createLog('user:registry');
 
 const linuxUser = linuxSysUser.promise();
 const USERS_PATH = path.join(POOL_SETTINGS_DIR, 'users.json');
+const RECEIVED_USERS_PATH = path.join(RECEIVED_SETTINGS_DIR, 'users.json');
+const RECOVERY_CODES_PATH = path.join(POOL_SETTINGS_DIR, 'recovery_codes.json');
 const SHADOW_PATH = '/etc/shadow';
 const MAX_UID = 10000;
 const SAMBA_PASSWORD_PATTERN = /^[0-9a-f]{32}$/i;
@@ -53,11 +56,36 @@ const readLinuxUsers = async () => {
 	});
 };
 
+const readRecoveryCodes = async () => {
+	try {
+		const records = JSON.parse(await fs.readFile(RECOVERY_CODES_PATH, 'utf8'));
+		return ((records && typeof records === 'object' && !Array.isArray(records)) ? records : {});
+	} catch (error) {
+		return {};
+	}
+};
+
+const readTwoFactor = async (usernames) => {
+	const recoveryCodes = await readRecoveryCodes();
+	try {
+		const settings = {};
+		for (const username of usernames) {
+			settings[username] = { secret: await twoFactor.readSecret(username), recoveryCodes: (recoveryCodes[username.toLowerCase()] ?? null) };
+		}
+
+		return settings;
+	} catch (error) {
+		log.warn('Could not read the two-factor secrets:', error);
+		return null;
+	}
+};
+
 const buildUserRecords = async (module) => {
 	const linuxUsers = await readLinuxUsers();
 	const shadowPasswords = await readShadowPasswords();
 	const sambaUsers = await readSambaUsers();
 	const autheliaUsers = await readAutheliaUsers(module);
+	const twoFactorSettings = await readTwoFactor(linuxUsers.map((user) => { return user.username; }));
 	
 	return linuxUsers.map((user) => {
 		const autheliaUser = autheliaUsers[user.username];
@@ -75,7 +103,8 @@ const buildUserRecords = async (module) => {
 				email: autheliaUser.email,
 				groups: (autheliaUser.groups || []),
 				disabled: Boolean(autheliaUser.disabled)
-			} : null)
+			} : null),
+			twoFactor: twoFactorSettings?.[user.username]
 		};
 	});
 };
@@ -94,6 +123,7 @@ const updateUsersFile = async (module) => {
 
 	try {
 		await writeUsersFile(module);
+		module.eventEmitter.emit('users:file:updated');
 	} catch (error) {
 		log.error('Could not write the users file:', error);
 	}
@@ -162,6 +192,148 @@ const restoreUsers = async (module) => {
 	}
 };
 
+const readReceivedUsers = async () => {
+	try {
+		const records = JSON.parse(await fs.readFile(RECEIVED_USERS_PATH, 'utf8'));
+		return (Array.isArray(records) ? records : []);
+	} catch (error) {
+		return [];
+	}
+};
+
+const setSambaUser = async (record, isNew) => {
+	if (!SAMBA_PASSWORD_PATTERN.test(record.samba?.password ?? '')) {
+		return;
+	}
+
+	if (isNew) {
+		const password = crypto.randomBytes(32).toString('hex');
+		await execa('smbpasswd', ['-s', '-a', record.username], { input: `${password}\n${password}\n` });
+	}
+
+	await execa('pdbedit', ['-u', record.username, '--set-nt-hash', record.samba.password]);
+	await execa('smbpasswd', [(record.samba.disabled ? '-d' : '-e'), record.username]);
+};
+
+const importUser = async (record, linuxUsers, sambaUsers) => {
+	const existing = linuxUsers.find((user) => { return user.username.toLowerCase() === record.username.toLowerCase(); });
+	const passwordArguments = (record.linux?.password ? ['--password', record.linux.password] : []);
+	if (existing) {
+		await execa('usermod', ['--comment', record.linux?.fullname ?? '', ...passwordArguments, existing.username]);
+	} else {
+		const uid = Number(record.uid);
+		const isUidFree = (Number.isInteger(uid) && uid > OWNER_UID && uid <= MAX_UID && !linuxUsers.some((user) => { return user.uid === uid; }));
+		await execa('useradd', ['--no-create-home', '--shell', NOLOGIN_SHELL, ...(isUidFree ? ['--uid', String(uid)] : []), '--comment', record.linux?.fullname ?? '', ...passwordArguments, record.username]);
+	}
+
+	await setSambaUser(record, !sambaUsers[record.username]);
+};
+
+const removeUser = async (username) => {
+	await execa('smbpasswd', ['-s', '-x', username], { reject: false });
+	await execa('userdel', [username]);
+};
+
+const writeAutheliaUsers = async (module, records) => {
+	const content = (yaml.load(await fs.readFile(module.autheliaUsersFile, 'utf8')) || {});
+	const owner = (await linuxUser.getUsers()).find((user) => { return user.uid === OWNER_UID; });
+	const users = Object.fromEntries(Object.entries(content.users || {}).filter(([username]) => { return username === owner?.username; }));
+	for (const record of records.filter((entry) => { return entry.authelia; })) {
+		users[record.username] = {
+			displayname: record.authelia.displayname,
+			password: record.authelia.password,
+			email: record.authelia.email,
+			groups: record.authelia.groups,
+			disabled: record.authelia.disabled
+		};
+	}
+
+	await fs.writeFile(module.autheliaUsersFile, yaml.dump({ ...content, users }, { indent: 2 }), 'utf8');
+};
+
+const importTwoFactor = async (records) => {
+	const known = records.filter((record) => { return record.twoFactor !== undefined; });
+	if (!known.length) {
+		return;
+	}
+
+	const recoveryCodes = Object.fromEntries(Object.entries(await readRecoveryCodes()).filter(([username]) => {
+		return !known.some((record) => { return record.username.toLowerCase() === username; });
+	}));
+	for (const record of known) {
+		try {
+			if (record.twoFactor?.secret) {
+				await twoFactor.saveSecret(record.username, record.twoFactor.secret);
+			} else {
+				await twoFactor.deleteSecret(record.username);
+			}
+		} catch (error) {
+			log.warn(`Could not set the two-factor secret of ${record.username}:`, error);
+		}
+
+		if (record.twoFactor?.recoveryCodes) {
+			recoveryCodes[record.username.toLowerCase()] = record.twoFactor.recoveryCodes;
+		}
+	}
+
+	const temporary = `${RECOVERY_CODES_PATH}.tmp`;
+	await fs.writeFile(temporary, `${JSON.stringify(recoveryCodes, null, '\t')}\n`, { encoding: 'utf8', mode: 0o600 });
+	await fs.rename(temporary, RECOVERY_CODES_PATH);
+};
+
+const importReceivedUsers = async (module) => {
+	const records = await readReceivedUsers();
+	if (!records.length) {
+		return;
+	}
+
+	log.info(`This node took over the virtual IP; importing ${records.length} users.`);
+	const linuxUsers = await readLinuxUsers();
+	const sambaUsers = await readSambaUsers();
+	for (const user of linuxUsers.filter((entry) => { return !records.some((record) => { return record.username.toLowerCase() === entry.username.toLowerCase(); }); })) {
+		try {
+			await removeUser(user.username);
+		} catch (error) {
+			log.error(`Could not remove user ${user.username}:`, error);
+		}
+	}
+
+	const remainingUsers = await readLinuxUsers();
+	for (const record of records) {
+		try {
+			await importUser(record, remainingUsers, sambaUsers);
+		} catch (error) {
+			log.error(`Could not import user ${record.username}:`, error);
+		}
+	}
+
+	try {
+		await writeAutheliaUsers(module, records);
+	} catch (error) {
+		log.error('Could not write the Authelia users:', error);
+	}
+
+	try {
+		await importTwoFactor(records);
+	} catch (error) {
+		log.error('Could not import the two-factor settings:', error);
+	}
+
+	await fs.rm(RECEIVED_USERS_PATH, { force: true });
+	module.eventEmitter.emit('users:updated');
+};
+
+let isHolder = null;
+
+const followVirtualIp = async (module) => {
+	const holds = await holdsVirtualIp();
+	if (holds && isHolder === false) {
+		await importReceivedUsers(module);
+	}
+
+	isHolder = holds;
+};
+
 const register = (module) => {
 	module.eventEmitter.on('users:updated', () => {
 		updateUsersFile(module);
@@ -169,6 +341,10 @@ const register = (module) => {
 	module.eventEmitter.on('host:storage:prepared', () => {
 		restoreUsers(module);
 	});
+	module.eventEmitter.on('host:network:virtualIp:updated', () => {
+		followVirtualIp(module);
+	});
+	holdsVirtualIp().then((holds) => { isHolder = holds; });
 	updateUsersFile(module);
 };
 
