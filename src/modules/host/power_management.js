@@ -1,3 +1,4 @@
+import fs from 'fs/promises';
 import { execa } from 'execa';
 
 const register = (module) => {
@@ -15,6 +16,12 @@ const reboot = async (socket, module) => {
 	module.setState('reboot', true);
 	module.emitState('reboot');
 	try {
+		const updateState = module.getState('update')?.state;
+		if (updateState === 'succeeded' || updateState === 'failed') {
+			for (const file of [module.updateExitStatusFile, module.updatePidFile, module.updateFile, module.updateProgressFile]) {
+				await fs.writeFile(file, '');
+			}
+		}
 		await execa('reboot');
 	} catch (error) {
 		module.setState('reboot', false);
