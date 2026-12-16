@@ -38,6 +38,7 @@ let lastUpdate = null;
 let lastUpdateSignature = null;
 let lastStorage = false;
 let lastUps = null;
+let lastRebootRequired = false;
 let lastPeers = [];
 
 const reportUpdatesToFleet = () => {
@@ -69,6 +70,12 @@ const reportStorageToFleet = () => {
 const reportUpsToFleet = () => {
 	if (fleetSocket?.connected) {
 		fleetSocket.emit('node:ups', lastUps);
+	}
+};
+
+const reportRebootRequiredToFleet = () => {
+	if (fleetSocket?.connected) {
+		fleetSocket.emit('node:rebootRequired', lastRebootRequired);
 	}
 };
 
@@ -244,6 +251,7 @@ const connect = async ({ token, nodeId }) => {
 		reportUpdateToFleet();
 		reportStorageToFleet();
 		reportUpsToFleet();
+		reportRebootRequiredToFleet();
 		reportPeersToFleet().catch((error) => {
 			log.error('Error reporting peers to fleet:', error);
 		});
@@ -461,6 +469,10 @@ const register = (module) => {
 	module.eventEmitter.on('host:ups:updated', (ups) => {
 		lastUps = ups;
 		reportUpsToFleet();
+	});
+	module.eventEmitter.on('host:rebootRequired:updated', (reasons) => {
+		lastRebootRequired = (reasons.length > 0);
+		reportRebootRequiredToFleet();
 	});
 	module.eventEmitter.on('host:peers:updated', async (peers) => {
 		lastPeers = peers;

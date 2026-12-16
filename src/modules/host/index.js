@@ -537,6 +537,7 @@ class HostModule extends BaseModule {
 		}
 		this.setState('rebootRequired', reasons);
 		this.emitState('rebootRequired');
+		this.eventEmitter.emit('host:rebootRequired:updated', reasons);
 		return reasons;
 	}
 
