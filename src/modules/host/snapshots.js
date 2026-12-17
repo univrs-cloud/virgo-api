@@ -20,9 +20,13 @@ const getSnapshots = async (module) => {
 
 const register = (module) => {
 	getSnapshots(module);
-	module.eventEmitter.on('host:storage:snapshots:fetch', () => {
-		getSnapshots(module);
-	});
+	module.eventEmitter
+		.on('host:storage:snapshots:fetch', () => {
+			getSnapshots(module);
+		})
+		.on('replication:received', () => {
+			getSnapshots(module);
+		});
 };
 
 export default {
