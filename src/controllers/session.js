@@ -1,5 +1,5 @@
 import express from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { generateSync } from 'otplib';
 import * as authelia from '../utils/authelia.js';
 import * as sessions from '../utils/sessions.js';
