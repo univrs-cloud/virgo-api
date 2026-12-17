@@ -50,6 +50,7 @@ class HostModule extends BaseModule {
 			snapshots: { event: 'host:storage:snapshots', audience: 'admin' },
 			snapshotRules: { event: 'host:snapshotRules', audience: 'admin' },
 			replications: { event: 'host:replications', audience: 'admin' },
+			receivedReplications: { event: 'host:replications:received', audience: 'admin' },
 			time: { event: 'host:time' },
 			rebootRequired: { event: 'host:rebootRequired', audience: 'admin' },
 			updates: {

@@ -20,6 +20,8 @@ const SILENCE_LIMIT_MS = 10 * 60000;
 const BEHIND_AFTER_MS = 24 * 3600000;
 const PROGRESS_REPORT_MS = 5000;
 const SWITCH_OVER_POLL_MS = 2000;
+const SUMMARY_REFRESH_MS = 5 * 60000;
+const SUMMARY_SILENCE_MS = 15 * 60000;
 
 let hostModule = null;
 let checking = false;
@@ -27,8 +29,11 @@ let checkAgain = false;
 const transfers = new Map();
 const pulling = new Map();
 const newestSnapshots = new Map();
+const sentSummaries = new Map();
+const unreachableTargets = new Set();
 let isHolder = null;
 let isPromoting = false;
+let receivedQueue = Promise.resolve();
 
 const keyOf = (dataset, nodeId) => {
 	return `${dataset}|${nodeId}`;
@@ -108,10 +113,88 @@ const publish = async () => {
 	}
 	hostModule.setState('replications', replications);
 	hostModule.emitChanged('host:replications', replications, { audience: 'admin' });
+	await sendSummaries(replications);
+};
+
+const sendSummaries = async (replications) => {
+	const nodes = await readNodes();
+	const summaries = new Map(nodes.filter((node) => { return node.role !== 'source'; }).map((node) => { return [node.id, {}]; }));
+	for (const [dataset, entries] of Object.entries(replications)) {
+		for (const entry of entries) {
+			summaries.set(entry.nodeId, { ...(summaries.get(entry.nodeId) || {}), [dataset]: { isEnabled: entry.isEnabled, state: entry.state, isBehind: entry.isBehind, error: entry.error, lastSucceededAt: entry.lastSucceededAt } });
+		}
+	}
+
+	const now = Date.now();
+	summaries.forEach((summary, nodeId) => {
+		const body = JSON.stringify(summary);
+		const sent = sentSummaries.get(nodeId);
+		if (sent?.body === body && (body === '{}' || now - sent.sentAt < SUMMARY_REFRESH_MS)) {
+			return;
+		}
+
+		const attempt = { body, sentAt: now };
+		sentSummaries.set(nodeId, attempt);
+		hostModule.getPlugin('peer').call(nodeId, 'replication:summary', { replications: summary }).then(() => {
+			unreachableTargets.delete(nodeId);
+		}, (error) => {
+			if (sentSummaries.get(nodeId) === attempt) {
+				sentSummaries.delete(nodeId);
+			}
+
+			if (!unreachableTargets.has(nodeId)) {
+				const node = nodes.find((entry) => { return entry.id === nodeId; });
+				unreachableTargets.add(nodeId);
+				log.warn(`Could not tell ${node?.name || node?.address || nodeId} how its replications stand:`, error);
+			}
+		});
+	});
+};
+
+const withReceived = (task) => {
+	const run = receivedQueue.then(task);
+	receivedQueue = run.catch(() => {});
+	return run;
+};
+
+const publishReceived = async () => {
+	const entries = ((await DataService.getConfiguration()).receivedReplications || []);
+	const now = Date.now();
+	const receivedReplications = Object.fromEntries(entries.map((entry) => { return [entry.dataset, { ...entry, isDisconnected: now - entry.receivedAt > SUMMARY_SILENCE_MS }]; }));
+	hostModule.setState('receivedReplications', receivedReplications);
+	hostModule.emitChanged('host:replications:received', receivedReplications, { audience: 'admin' });
+};
+
+const receiveSummary = async (peer, isExternal, payload) => {
+	const replications = payload?.replications;
+	if (!replications || typeof replications !== 'object') {
+		return { status: 'failed', message: 'That is not a replication summary.' };
+	}
+
+	const now = Date.now();
+	const received = Object.entries(replications).filter(([dataset, entry]) => { return isReplicableDataset(dataset) && entry && typeof entry === 'object'; }).map(([dataset, entry]) => {
+		return {
+			dataset: localDatasetOf(peer, isExternal, dataset),
+			sourceId: peer.id,
+			isEnabled: Boolean(entry.isEnabled),
+			state: (typeof entry.state === 'string' ? entry.state : null),
+			isBehind: Boolean(entry.isBehind),
+			error: (typeof entry.error === 'string' ? entry.error : null),
+			lastSucceededAt: (Number(entry.lastSucceededAt) || null),
+			receivedAt: now
+		};
+	});
+	await withReceived(async () => {
+		const kept = ((await DataService.getConfiguration()).receivedReplications || []).filter((entry) => { return entry.sourceId !== peer.id; });
+		await DataService.setConfiguration('receivedReplications', [...kept, ...received]);
+	});
+	await publishReceived();
+	return { status: 'ok' };
 };
 
 const forgetRemovedNodes = async () => {
 	const { peers, externalPeers, replicationTargets, replicationRecords } = await DataService.getConfiguration();
+	const peerIds = [...(peers || []), ...(externalPeers || [])].map((node) => { return node.id; });
 	const nodeIds = [...(peers || []), ...(externalPeers || [])].filter((node) => { return node.role !== 'source'; }).map((node) => { return node.id; });
 	const targets = (replicationTargets || []);
 	const records = (replicationRecords || []);
@@ -125,12 +208,27 @@ const forgetRemovedNodes = async () => {
 		await DataService.setConfiguration('replicationRecords', keptRecords);
 	}
 
+	await withReceived(async () => {
+		const received = ((await DataService.getConfiguration()).receivedReplications || []);
+		const keptReceived = received.filter((entry) => { return peerIds.includes(entry.sourceId); });
+		if (keptReceived.length !== received.length) {
+			await DataService.setConfiguration('receivedReplications', keptReceived);
+		}
+	});
+
 	transfers.forEach((transfer, key) => {
 		if (!nodeIds.includes(key.slice(key.lastIndexOf('|') + 1))) {
 			transfers.delete(key);
 		}
 	});
+	sentSummaries.forEach((sent, nodeId) => {
+		if (!nodeIds.includes(nodeId)) {
+			sentSummaries.delete(nodeId);
+			unreachableTargets.delete(nodeId);
+		}
+	});
 	await publish();
+	await publishReceived();
 };
 
 const request = async (target, node) => {
@@ -506,7 +604,11 @@ export default {
 	register,
 	pull,
 	receiveStatus,
+	receiveSummary,
 	replicateNow,
+	pollers: [
+		{ run: publishReceived, interval: CHECK_INTERVAL_MS, audience: 'admin' }
+	],
 	commands: {
 		'host:replications:toggle': { handler: toggle }
 	}

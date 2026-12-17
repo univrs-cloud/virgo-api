@@ -112,8 +112,16 @@ const getClients = async (module) => {
 	}
 };
 
+const register = (module) => {
+	module.eventEmitter
+		.on('replication:received', () => {
+			getShares(module);
+		});
+};
+
 export default {
 	name: 'polling',
+	register,
 	pollers: [
 		{ run: getShares, interval: 60000 },
 		{ run: getClients, interval: 2000, audience: 'admin' }

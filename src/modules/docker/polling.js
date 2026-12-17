@@ -324,8 +324,10 @@ const register = (module) => {
 	module.eventEmitter
 		.on('configured:updated', async () => {
 			await getAppsComputeResourceMetrics(module);
+		})
+		.on('replication:received', () => {
+			getAppsStorageResouceMetrics(module);
 		});
-	
 };
 
 export default {

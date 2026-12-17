@@ -38,8 +38,8 @@ const PEER_ROUTE_PREFIX = 'peer.';
 const PIHOLE_DNSMASQ_PATH = `${APPS_DIR}/pihole/dnsmasq.d`;
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
-const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'replication:pull', 'replication:status', 'shortcuts:sync', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'external:link', 'external:forget'];
-const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync', 'shortcuts:sync', 'shortcuts:icon', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'replication:status'];
+const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'replication:pull', 'replication:status', 'replication:summary', 'shortcuts:sync', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'external:link', 'external:forget'];
+const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync', 'shortcuts:sync', 'shortcuts:icon', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'replication:status', 'replication:summary'];
 const SSH_PORT = 22;
 const REACH_TIMEOUT_MS = 5000;
 const EXTERNAL_REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -932,6 +932,16 @@ const attachNamespace = () => {
 			}
 
 			const answer = (await hostModule?.getPlugin('replication_transfers')?.receiveStatus(sender, payload)) || { status: 'failed', message: 'Could not take the replication status.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
+		handle('replication:summary', async (payload, respond) => {
+			const sender = connection.identity.peer;
+			if (connection.identity.external && sender.role !== 'source') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const answer = (await hostModule?.getPlugin('replication_transfers')?.receiveSummary(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not take the replication summary.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('snapshotRules:sync', async (payload, respond) => {
