@@ -39,7 +39,7 @@ const PIHOLE_DNSMASQ_PATH = `${APPS_DIR}/pihole/dnsmasq.d`;
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
 const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'replication:pull', 'replication:status', 'replication:summary', 'shortcuts:sync', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'external:link', 'external:forget'];
-const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync', 'shortcuts:sync', 'shortcuts:icon', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'replication:status', 'replication:summary'];
+const ROUTINE_EVENTS = ['peer:list', 'snapshotRules:sync', 'shortcuts:sync', 'shortcuts:icon', 'users:sync', 'cluster:settings:sync', 'cluster:settings:asset', 'replication:status', 'replication:summary', 'replication:pull'];
 const SSH_PORT = 22;
 const REACH_TIMEOUT_MS = 5000;
 const EXTERNAL_REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -1089,6 +1089,9 @@ const call = async (peerId, event, payload = {}, timeout = REQUEST_TIMEOUT_MS) =
 		}
 
 		return answer;
+	} catch (error) {
+		error.address = address;
+		throw error;
 	} finally {
 		connection.close();
 	}

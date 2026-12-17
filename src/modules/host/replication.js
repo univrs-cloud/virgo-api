@@ -35,6 +35,19 @@ let isHolder = null;
 let isPromoting = false;
 let receivedQueue = Promise.resolve();
 
+const markReachable = (nodeId, name) => {
+	if (unreachableTargets.delete(nodeId)) {
+		log.info(`${name} answers again.`);
+	}
+};
+
+const markUnreachable = (nodeId, message, error) => {
+	if (!unreachableTargets.has(nodeId)) {
+		unreachableTargets.add(nodeId);
+		log.warn(message, error);
+	}
+};
+
 const keyOf = (dataset, nodeId) => {
 	return `${dataset}|${nodeId}`;
 };
@@ -135,18 +148,16 @@ const sendSummaries = async (replications) => {
 
 		const attempt = { body, sentAt: now };
 		sentSummaries.set(nodeId, attempt);
+		const node = nodes.find((entry) => { return entry.id === nodeId; });
+		const name = (node?.name || node?.address || nodeId);
 		hostModule.getPlugin('peer').call(nodeId, 'replication:summary', { replications: summary }).then(() => {
-			unreachableTargets.delete(nodeId);
+			markReachable(nodeId, name);
 		}, (error) => {
 			if (sentSummaries.get(nodeId) === attempt) {
 				sentSummaries.delete(nodeId);
 			}
 
-			if (!unreachableTargets.has(nodeId)) {
-				const node = nodes.find((entry) => { return entry.id === nodeId; });
-				unreachableTargets.add(nodeId);
-				log.warn(`Could not tell ${node?.name || node?.address || nodeId} how its replications stand:`, error);
-			}
+			markUnreachable(nodeId, `Could not tell ${name} how its replications stand:`, error);
 		});
 	});
 };
@@ -224,6 +235,10 @@ const forgetRemovedNodes = async () => {
 	sentSummaries.forEach((sent, nodeId) => {
 		if (!nodeIds.includes(nodeId)) {
 			sentSummaries.delete(nodeId);
+		}
+	});
+	unreachableTargets.forEach((nodeId) => {
+		if (!nodeIds.includes(nodeId)) {
 			unreachableTargets.delete(nodeId);
 		}
 	});
@@ -234,14 +249,19 @@ const forgetRemovedNodes = async () => {
 const request = async (target, node) => {
 	const key = keyOf(target.dataset, target.nodeId);
 	const now = Date.now();
+	const previous = transfers.get(key);
 	transfers.set(key, { state: 'running', sent: 0, total: 0, lastAttemptAt: now, updatedAt: now });
 	await publish();
 	try {
 		await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset });
 		log.info(`Asked ${node.name || node.address} to replicate ${target.dataset}.`);
 	} catch (error) {
-		log.warn(`Could not ask ${node.name || node.address} to replicate ${target.dataset}:`, error);
-		transfers.set(key, { state: 'failed', error: error.message, lastAttemptAt: now, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+		if (!previous?.requestFailed) {
+			const destination = (error.address ? `${node.name || node.address} at ${error.address}` : (node.name || node.address));
+			log.warn(`Could not ask ${destination} to replicate ${target.dataset}:`, error);
+		}
+
+		transfers.set(key, { state: 'failed', error: error.message, requestFailed: true, lastAttemptAt: now, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
 		await publish();
 	}
 };
