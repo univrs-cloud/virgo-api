@@ -679,4 +679,4 @@ const removeSection = (dataset) => {
 	});
 };
 
-export { MODES, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setReplica, setPruning, setValues, addSection, removeSection };
+export { MODES, RETENTION_KEYS, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setReplica, setPruning, setValues, addSection, removeSection };

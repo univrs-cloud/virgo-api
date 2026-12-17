@@ -4,6 +4,7 @@ import DataService from '../../database/data_service.js';
 import * as discovery from './discovery.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { createPeerSync, visiblePeers, externalRecipients } from '../../utils/peer_sync.js';
 import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcuts.js';
 import { CONFIG_ASSETS_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
@@ -16,10 +17,6 @@ const ICON_PATTERN = /^[a-z0-9][a-z0-9._-]{0,254}$/i;
 const SUBDOMAIN_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
 let hostModule = null;
-let syncing = false;
-let syncAgain = false;
-const sent = new Map();
-const sentExternal = new Map();
 
 const describe = (shortcut) => {
 	return {
@@ -43,52 +40,6 @@ const readClusterShortcuts = async () => {
 	return shortcuts.filter((shortcut, index) => { return !owners[index]; }).map(describe);
 };
 
-const sync = async () => {
-	if (syncing) {
-		syncAgain = true;
-		return;
-	}
-
-	syncing = true;
-	try {
-		do {
-			syncAgain = false;
-			const { peers, externalPeers } = await DataService.getConfiguration();
-			const recipients = (externalPeers || []).filter((peer) => { return peer.role === 'recipient'; });
-			if ((!(peers || []).length && !recipients.length) || !await holdsVirtualIp()) {
-				sent.clear();
-				sentExternal.clear();
-				continue;
-			}
-
-			await sendToExternal(recipients);
-
-			const visible = new Set(discovery.discover().map((node) => { return node.id; }));
-			sent.forEach((digest, peerId) => {
-				if (!visible.has(peerId)) {
-					sent.delete(peerId);
-				}
-			});
-			const payload = { shortcuts: await readClusterShortcuts() };
-			const digest = JSON.stringify(payload);
-			for (const peer of peers.filter((entry) => { return visible.has(entry.id) && sent.get(entry.id) !== digest; })) {
-				sent.set(peer.id, digest);
-				try {
-					await hostModule.getPlugin('peer').call(peer.id, 'shortcuts:sync', payload);
-					log.info(`Sent the cluster shortcuts to ${peer.name || peer.address}.`);
-				} catch (error) {
-					sent.delete(peer.id);
-					log.warn(`Could not send the cluster shortcuts to ${peer.name || peer.address}:`, error);
-				}
-			}
-		} while (syncAgain);
-	} catch (error) {
-		log.warn('Could not send the cluster shortcuts:', error);
-	} finally {
-		syncing = false;
-	}
-};
-
 const readIcons = async (shortcuts) => {
 	const icons = {};
 	for (const icon of shortcuts.map((shortcut) => { return shortcut.icon; }).filter(Boolean)) {
@@ -102,20 +53,36 @@ const readIcons = async (shortcuts) => {
 	return icons;
 };
 
-const sendToExternal = async (recipients) => {
-	const shortcuts = await readClusterShortcuts();
-	const payload = { shortcuts, icons: await readIcons(shortcuts) };
-	const digest = JSON.stringify(payload);
-	for (const peer of recipients.filter((entry) => { return sentExternal.get(entry.id) !== digest; })) {
-		sentExternal.set(peer.id, digest);
-		try {
-			await hostModule.getPlugin('peer').call(peer.id, 'shortcuts:sync', payload);
-			log.info(`Sent the cluster shortcuts to the external node ${peer.name || peer.address}.`);
-		} catch (error) {
-			sentExternal.delete(peer.id);
-			log.warn(`Could not send the cluster shortcuts to the external node ${peer.name || peer.address}:`, error);
-		}
-	}
+const call = (peerId, event, payload) => {
+	return hostModule.getPlugin('peer').call(peerId, event, payload);
+};
+
+const syncLocal = createPeerSync({
+	log,
+	label: 'the cluster shortcuts',
+	event: 'shortcuts:sync',
+	recipients: visiblePeers,
+	buildPayload: async () => { return { shortcuts: await readClusterShortcuts() }; },
+	discover: () => { return discovery.discover(); },
+	call
+});
+
+const syncExternal = createPeerSync({
+	log,
+	label: 'the cluster shortcuts',
+	event: 'shortcuts:sync',
+	recipients: externalRecipients,
+	buildPayload: async () => {
+		const shortcuts = await readClusterShortcuts();
+		return { shortcuts, icons: await readIcons(shortcuts) };
+	},
+	discover: () => { return discovery.discover(); },
+	call
+});
+
+const sync = () => {
+	syncLocal();
+	syncExternal();
 };
 
 const readIncoming = (payload) => {

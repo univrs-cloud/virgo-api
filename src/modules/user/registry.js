@@ -6,6 +6,7 @@ import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
 import * as twoFactor from '../../utils/two_factor.js';
+import { writeFileAtomic } from '../../utils/atomic_file.js';
 import { POOL_NAME, POOL_SETTINGS_DIR, RECEIVED_SETTINGS_DIR } from '../../utils/pool.js';
 import { OWNER_UID } from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
@@ -110,10 +111,7 @@ const buildUserRecords = async (module) => {
 };
 
 const writeUsersFile = async (module) => {
-	await fs.mkdir(POOL_SETTINGS_DIR, { recursive: true, mode: 0o700 });
-	const temporary = `${USERS_PATH}.tmp`;
-	await fs.writeFile(temporary, `${JSON.stringify(await buildUserRecords(module), null, '\t')}\n`, { encoding: 'utf8', mode: 0o600 });
-	await fs.rename(temporary, USERS_PATH);
+	await writeFileAtomic(USERS_PATH, `${JSON.stringify(await buildUserRecords(module), null, '\t')}\n`);
 };
 
 const updateUsersFile = async (module) => {
@@ -276,9 +274,7 @@ const importTwoFactor = async (records) => {
 		}
 	}
 
-	const temporary = `${RECOVERY_CODES_PATH}.tmp`;
-	await fs.writeFile(temporary, `${JSON.stringify(recoveryCodes, null, '\t')}\n`, { encoding: 'utf8', mode: 0o600 });
-	await fs.rename(temporary, RECOVERY_CODES_PATH);
+	await writeFileAtomic(RECOVERY_CODES_PATH, `${JSON.stringify(recoveryCodes, null, '\t')}\n`);
 };
 
 const importReceivedUsers = async (module) => {

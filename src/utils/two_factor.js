@@ -4,6 +4,7 @@ import path from 'path';
 import { execa } from 'execa';
 import bcrypt from 'bcryptjs';
 import docker from './docker_client.js';
+import { writeFileAtomic } from './atomic_file.js';
 import { POOL_SETTINGS_DIR } from './pool.js';
 
 const TWO_FACTOR_GROUP = 'two-factor';
@@ -62,10 +63,7 @@ const readRecoveryCodes = async () => {
 };
 
 const writeRecoveryCodes = async (records) => {
-	await fs.mkdir(POOL_SETTINGS_DIR, { recursive: true, mode: 0o700 });
-	const temporary = `${RECOVERY_CODES_PATH}.tmp`;
-	await fs.writeFile(temporary, `${JSON.stringify(records, null, '\t')}\n`, { encoding: 'utf8', mode: 0o600 });
-	await fs.rename(temporary, RECOVERY_CODES_PATH);
+	await writeFileAtomic(RECOVERY_CODES_PATH, `${JSON.stringify(records, null, '\t')}\n`);
 };
 
 const createRecoveryCodes = async (username) => {

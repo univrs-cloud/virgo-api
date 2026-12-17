@@ -144,6 +144,7 @@ class UserModule extends BaseModule {
 						uid: record.uid,
 						fullname: (record.linux?.fullname ?? ''),
 						isOwner: false,
+						isReplicated: true,
 						isDisabled: Boolean(record.authelia?.disabled),
 						groups: (record.authelia?.groups ?? []),
 						email: (record.authelia?.email ?? null)

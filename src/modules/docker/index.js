@@ -11,7 +11,7 @@ import * as sanoid from '../../utils/sanoid.js';
 import { isCoreApp } from '../../utils/core_apps.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
 import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcuts.js';
-import { APPS_DATASET, CONFIG_ASSETS_DIR } from '../../utils/pool.js';
+import { APPS_DATASET, CONFIG_ASSETS_DIR, REPLICA_PROPERTY } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker');
@@ -314,11 +314,13 @@ class DockerModule extends BaseModule {
 		try {
 			const configured = await DataService.getConfigured();
 			const apps = configured.filter((entry) => { return entry.type === 'app'; });
-			const { stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', 'name', this.appsDataset], { reject: false });
-			const datasets = Object.keys(JSON.parse(zfsList || '{}')?.datasets || {});
+			const { stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${REPLICA_PROPERTY}`, this.appsDataset], { reject: false });
+			const datasets = (JSON.parse(zfsList || '{}')?.datasets || {});
 			for (const entry of apps) {
 				entry.dataset = `${this.appsDataset}/${entry.name}`;
-				entry.hasDataset = datasets.includes(entry.dataset);
+				entry.hasDataset = Boolean(datasets[entry.dataset]);
+				const replicaOf = datasets[entry.dataset]?.properties?.[REPLICA_PROPERTY]?.value;
+				entry.replicaOf = ([undefined, '-'].includes(replicaOf) ? null : replicaOf);
 			}
 			const policies = await sanoid.getPolicies(apps.map((entry) => { return entry.dataset; }));
 			for (const entry of apps) {

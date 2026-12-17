@@ -993,6 +993,10 @@ const attachNamespace = () => {
 		handle('virtualIp:current', async (payload, respond) => {
 			respond({ status: 'ok', virtualIp: await virtualIpConfiguration() });
 		});
+		handle('switchOver:state', async (payload, respond) => {
+			const answer = (await hostModule?.getPlugin('switch_over')?.receiveState(connection.identity.peer, payload)) || { status: 'failed', message: 'Could not take the switch-over state.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
 		handle('virtualIp:promote', async (payload, respond) => {
 			try {
 				await hostModule.addJob('host:network:virtualIp:promote', { username: connection.identity.peer.name || 'peer' });

@@ -3,18 +3,15 @@ import DataService from '../../database/data_service.js';
 import * as discovery from './discovery.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET, SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
+import { createPeerSync, visiblePeers } from '../../utils/peer_sync.js';
+import { listReplicas } from '../../utils/datasets.js';
+import { SCOPE_PROPERTY, NODE_SCOPE, REPLICATED_PARENTS } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:snapshot_rules');
 
-const REPLICATED_PARENTS = [APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET];
-const REPLICA_PROPERTY = 'univrs:replica-of';
 
 let hostModule = null;
-let syncing = false;
-let syncAgain = false;
-const sent = new Map();
 
 const loadRules = async (module) => {
 	try {
@@ -66,66 +63,22 @@ const listReplicatedDatasets = async () => {
 	}).map(([name]) => { return name; });
 };
 
+const sync = createPeerSync({
+	log,
+	label: 'the snapshot rules',
+	event: 'snapshotRules:sync',
+	recipients: visiblePeers,
+	buildPayload: async () => { return { rules: await sanoid.exportRules(), policies: await readPolicies() }; },
+	discover: () => { return discovery.discover(); },
+	call: (peerId, event, payload) => { return hostModule.getPlugin('peer').call(peerId, event, payload); }
+});
+
 const readPolicies = async () => {
 	const datasets = await listReplicatedDatasets();
 	const policies = await sanoid.getPolicies(datasets);
 	return datasets.filter((dataset) => { return policies[dataset]; }).map((dataset) => {
 		return { dataset, mode: policies[dataset].mode, rule: policies[dataset].rule };
 	});
-};
-
-const sync = async () => {
-	if (syncing) {
-		syncAgain = true;
-		return;
-	}
-
-	syncing = true;
-	try {
-		do {
-			syncAgain = false;
-			const { peers } = await DataService.getConfiguration();
-			if (!(peers || []).length || !await holdsVirtualIp()) {
-				sent.clear();
-				continue;
-			}
-
-			const visible = new Set(discovery.discover().map((node) => { return node.id; }));
-			sent.forEach((digest, peerId) => {
-				if (!visible.has(peerId)) {
-					sent.delete(peerId);
-				}
-			});
-			const payload = { rules: await sanoid.exportRules(), policies: await readPolicies() };
-			const digest = JSON.stringify(payload);
-			for (const peer of peers.filter((entry) => { return visible.has(entry.id) && sent.get(entry.id) !== digest; })) {
-				sent.set(peer.id, digest);
-				try {
-					await hostModule.getPlugin('peer').call(peer.id, 'snapshotRules:sync', payload);
-					log.info(`Sent the snapshot rules to ${peer.name || peer.address}.`);
-				} catch (error) {
-					sent.delete(peer.id);
-					log.warn(`Could not send the snapshot rules to ${peer.name || peer.address}:`, error);
-				}
-			}
-		} while (syncAgain);
-	} catch (error) {
-		log.warn('Could not send the snapshot rules:', error);
-	} finally {
-		syncing = false;
-	}
-};
-
-const listReplicas = async () => {
-	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${REPLICA_PROPERTY}`, ...REPLICATED_PARENTS], { reject: false });
-	if (exitCode !== 0) {
-		return [];
-	}
-
-	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).filter((dataset) => {
-		const source = dataset.properties?.[REPLICA_PROPERTY]?.value;
-		return (Boolean(source) && source !== '-');
-	}).map((dataset) => { return dataset.name; });
 };
 
 const applyPolicies = async (policies) => {

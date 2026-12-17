@@ -331,8 +331,15 @@ const handover = async (job, module) => {
 	}
 
 	const peer = module.getPlugin('peer');
+	const restore = await module.getPlugin('switch_over').prepare(job, config.peerId);
 	await module.updateJobProgress(job, `Handing ${configuration.address} over...`);
-	await peer?.call(config.peerId, 'virtualIp:promote');
+	try {
+		await peer?.call(config.peerId, 'virtualIp:promote');
+	} catch (error) {
+		await restore();
+		throw error;
+	}
+
 	return `${configuration.address} handed over.`;
 };
 

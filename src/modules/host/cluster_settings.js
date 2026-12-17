@@ -7,7 +7,9 @@ import DataService from '../../database/data_service.js';
 import * as discovery from './discovery.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { POOL_NAME, APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET, CONFIG_ASSETS_DIR, SHARES_CONFIG_DIR, RECEIVED_SETTINGS_DIR, REPLICAS_SETTINGS_DIR, SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
+import { createPeerSync, visiblePeers, externalRecipients } from '../../utils/peer_sync.js';
+import { readNodeApps, readMountpoints, datasetOf } from '../../utils/datasets.js';
+import { POOL_NAME, CONFIG_ASSETS_DIR, SHARES_CONFIG_DIR, RECEIVED_SETTINGS_DIR, REPLICAS_SETTINGS_DIR, REPLICATED_PARENTS, SHARE_FILES } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:cluster_settings');
@@ -15,35 +17,17 @@ const log = createLog('host:cluster_settings');
 const SETTINGS_FILE = 'settings.json';
 const SHARES_FOLDER = 'shares';
 const ASSETS_FOLDER = 'assets';
-const SHARE_FILES = ['downloads.conf', 'folders.conf', 'time_capsule.conf'];
 const ASSET_FOLDERS = ['apps', 'shortcuts'];
 const ASSET_PATTERN = /^(apps|shortcuts)\/[a-z0-9][a-z0-9._-]{0,254}$/i;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,127}$/i;
-const PARENT_DATASETS = [POOL_NAME, APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET];
-const REPLICATED_PARENTS = [APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET];
-const RETENTION_KEYS = ['frequently', 'hourly', 'daily', 'weekly', 'monthly', 'yearly'];
 
 let hostModule = null;
-let syncing = false;
-let syncAgain = false;
 let isHolder = null;
-const sent = new Map();
 const assetQueues = new Map();
 
 const digestOf = (content) => {
 	return crypto.createHash('sha256').update(content).digest('hex');
-};
-
-const readNodeApps = async () => {
-	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', '-r', '-d', '1', SCOPE_PROPERTY, APPS_DATASET], { reject: false });
-	if (exitCode !== 0) {
-		return [];
-	}
-
-	return Object.values(JSON.parse(zfsGet || '{}')?.datasets || {}).filter((dataset) => {
-		return dataset.name !== APPS_DATASET && dataset.properties?.[SCOPE_PROPERTY]?.value?.toLowerCase() === NODE_SCOPE;
-	}).map((dataset) => { return dataset.name.slice(APPS_DATASET.length + 1).toLowerCase(); });
 };
 
 const readAssets = async (directory) => {
@@ -100,43 +84,15 @@ const buildPackage = async () => {
 	};
 };
 
-const sync = async () => {
-	if (syncing) {
-		syncAgain = true;
-		return;
-	}
-
-	syncing = true;
-	try {
-		do {
-			syncAgain = false;
-			const { peers, externalPeers } = await DataService.getConfiguration();
-			const recipients = (externalPeers || []).filter((peer) => { return peer.role === 'recipient'; });
-			if ((!(peers || []).length && !recipients.length) || !await holdsVirtualIp()) {
-				sent.clear();
-				continue;
-			}
-
-			const visible = new Set(discovery.discover().map((node) => { return node.id; }));
-			const payload = await buildPackage();
-			const digest = JSON.stringify(payload);
-			for (const peer of [...(peers || []).filter((entry) => { return visible.has(entry.id); }), ...recipients].filter((entry) => { return sent.get(entry.id) !== digest; })) {
-				sent.set(peer.id, digest);
-				try {
-					await hostModule.getPlugin('peer').call(peer.id, 'cluster:settings:sync', payload);
-					log.info(`Sent the apps, share settings and icons to ${peer.name || peer.address}.`);
-				} catch (error) {
-					sent.delete(peer.id);
-					log.warn(`Could not send the apps, share settings and icons to ${peer.name || peer.address}:`, error);
-				}
-			}
-		} while (syncAgain);
-	} catch (error) {
-		log.warn('Could not send the apps, share settings and icons:', error);
-	} finally {
-		syncing = false;
-	}
-};
+const sync = createPeerSync({
+	log,
+	label: 'the apps, share settings and icons',
+	event: 'cluster:settings:sync',
+	recipients: (configuration, visible) => { return [...visiblePeers(configuration, visible), ...externalRecipients(configuration)]; },
+	buildPayload: buildPackage,
+	discover: () => { return discovery.discover(); },
+	call: (peerId, event, payload) => { return hostModule.getPlugin('peer').call(peerId, event, payload); }
+});
 
 const readIncoming = (payload) => {
 	const isObject = (value) => { return (typeof value === 'object' && value !== null); };
@@ -148,7 +104,7 @@ const readIncoming = (payload) => {
 			return (isObject(entry) && ['app', 'shortcut'].includes(entry.type) && typeof entry.name === 'string' && Number.isInteger(entry.order));
 		}),
 		policies: (Array.isArray(payload?.policies) ? payload.policies : []).filter((policy) => {
-			return (isObject(policy) && typeof policy.dataset === 'string' && REPLICATED_PARENTS.some((parent) => { return policy.dataset.startsWith(`${parent}/`) && NAME_PATTERN.test(policy.dataset.slice(parent.length + 1)); }) && sanoid.MODES.includes(policy.mode) && RETENTION_KEYS.every((key) => { return Number.isInteger(policy.retention?.[key]) && policy.retention[key] >= 0; }));
+			return (isObject(policy) && typeof policy.dataset === 'string' && REPLICATED_PARENTS.some((parent) => { return policy.dataset.startsWith(`${parent}/`) && NAME_PATTERN.test(policy.dataset.slice(parent.length + 1)); }) && sanoid.MODES.includes(policy.mode) && sanoid.RETENTION_KEYS.every((key) => { return Number.isInteger(policy.retention?.[key]) && policy.retention[key] >= 0; }));
 		}),
 		shares: Object.fromEntries(SHARE_FILES.filter((file) => { return typeof payload?.shares?.[file] === 'string'; }).map((file) => { return [file, payload.shares[file]]; })),
 		assets: (Array.isArray(payload?.assets) ? payload.assets : []).filter((asset) => {
@@ -213,15 +169,7 @@ const receive = async (peer, payload) => {
 		return { status: 'failed', message: 'Apps and share settings are only taken from the node holding the virtual IP.' };
 	}
 
-	const answer = await store(peer, RECEIVED_SETTINGS_DIR, payload, async () => {
-		await applyAssets();
-		hostModule.eventEmitter.emit('configured:updated');
-	});
-	if (answer.status === 'ok') {
-		await applyReceived();
-	}
-
-	return answer;
+	return store(peer, RECEIVED_SETTINGS_DIR, payload, applyReceived);
 };
 
 const keep = async (peer, payload) => {
@@ -278,13 +226,6 @@ const readAsset = async (payload) => {
 	}
 };
 
-const readMountedDatasets = async () => {
-	const { stdout: zfsList } = await execa('zfs', ['list', '-j', '-o', 'name,mountpoint,mounted']);
-	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).filter((dataset) => {
-		return dataset.properties?.mounted?.value === 'yes' && !PARENT_DATASETS.includes(dataset.name);
-	}).map((dataset) => { return dataset.properties.mountpoint.value; });
-};
-
 const applyApplications = async (settings) => {
 	const nodeApps = await readNodeApps();
 	const isNodeApp = (name) => { return nodeApps.includes(name.toLowerCase()); };
@@ -318,9 +259,9 @@ const applyAssets = async () => {
 };
 
 const applyShares = async () => {
-	const mountpoints = await readMountedDatasets();
+	const mountpoints = (await readMountpoints()).filter((dataset) => { return dataset.isMounted; });
 	const isServable = (sharePath) => {
-		return (typeof sharePath === 'string' && mountpoints.some((mountpoint) => { return sharePath === mountpoint || sharePath.startsWith(`${mountpoint}/`); }));
+		return (typeof sharePath === 'string' && Boolean(datasetOf(mountpoints, sharePath)));
 	};
 	for (const file of SHARE_FILES) {
 		const content = await fs.readFile(path.join(RECEIVED_SETTINGS_DIR, SHARES_FOLDER, file), 'utf8').catch(() => { return null; });
@@ -349,7 +290,7 @@ const applyReceived = async () => {
 		return;
 	}
 
-	for (const [label, apply] of [['apps', () => { return applyApplications(settings); }], ['icons', applyAssets], ['share settings', applyShares]]) {
+	for (const [label, apply] of [['icons', applyAssets], ['apps', () => { return applyApplications(settings); }], ['share settings', applyShares]]) {
 		try {
 			await apply();
 		} catch (error) {
@@ -368,6 +309,7 @@ const followVirtualIp = async () => {
 		await applyReceived();
 		await fs.rm(path.join(RECEIVED_SETTINGS_DIR, SETTINGS_FILE), { force: true });
 		await fs.rm(path.join(RECEIVED_SETTINGS_DIR, SHARES_FOLDER), { recursive: true, force: true });
+		hostModule.eventEmitter.emit('cluster:settings:applied');
 	}
 
 	isHolder = holds;

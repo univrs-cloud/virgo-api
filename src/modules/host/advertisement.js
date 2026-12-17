@@ -25,8 +25,10 @@ const VIRTUAL_IP_UNIT = 'virgo-virtual-ip.service';
 const SAMBA_CONFIGURATION_FILE = '/etc/samba/smb.conf';
 const SETTLE_INTERVAL_MS = 2000;
 const SETTLE_TIMEOUT_MS = 180000;
+const SAMBA_HOLD_MS = 15 * 60000;
 
 let advertiseQueue = Promise.resolve();
+let sambaHeldUntil = 0;
 
 const escapeXml = (value) => {
 	return String(value).replace(/[<>&'"]/g, (character) => {
@@ -229,7 +231,11 @@ const announceCluster = async () => {
 
 	const isAnnouncing = Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
 	await setNetbios(isAnnouncing);
-	await setSamba(isAnnouncing || !(peers || []).length);
+	if (!isAnnouncing) {
+		sambaHeldUntil = 0;
+	}
+
+	await setSamba((isAnnouncing || !(peers || []).length) && Date.now() >= sambaHeldUntil);
 	if (isAnnouncing && !await isSambaListening(virtualIp.address)) {
 		log.info(`Restarting Samba to serve the shares on ${virtualIp.address}.`);
 		await execa('systemctl', ['try-restart', 'smbd.service']);
@@ -304,6 +310,13 @@ const register = (module) => {
 		})
 		.on('host:peers:updated', () => {
 			advertise();
+		})
+		.on('host:samba:hold', (isHeld) => {
+			sambaHeldUntil = (isHeld ? Date.now() + SAMBA_HOLD_MS : 0);
+			advertise();
+			if (isHeld) {
+				setTimeout(advertise, SAMBA_HOLD_MS + 1000);
+			}
 		});
 };
 

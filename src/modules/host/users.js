@@ -1,8 +1,9 @@
 import { promises as fs } from 'fs';
 import path from 'path';
-import DataService from '../../database/data_service.js';
 import * as discovery from './discovery.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { createPeerSync, visiblePeers, externalRecipients } from '../../utils/peer_sync.js';
+import { writeFileAtomic } from '../../utils/atomic_file.js';
 import { POOL_SETTINGS_DIR, RECEIVED_SETTINGS_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
@@ -12,9 +13,6 @@ const USERS_FILE = 'users.json';
 const USERNAME_PATTERN = /^[a-z_][a-z0-9_.-]{0,31}$/i;
 
 let hostModule = null;
-let syncing = false;
-let syncAgain = false;
-const sent = new Map();
 
 const readUsers = async () => {
 	try {
@@ -26,61 +24,26 @@ const readUsers = async () => {
 };
 
 const writeUsers = async (directory, records) => {
-	await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-	const file = path.join(directory, USERS_FILE);
-	const temporary = `${file}.tmp`;
-	await fs.writeFile(temporary, `${JSON.stringify(records, null, '\t')}\n`, { encoding: 'utf8', mode: 0o600 });
-	await fs.rename(temporary, file);
+	await writeFileAtomic(path.join(directory, USERS_FILE), `${JSON.stringify(records, null, '\t')}\n`);
 };
+
+const sync = createPeerSync({
+	log,
+	label: 'the users',
+	event: 'users:sync',
+	recipients: (configuration, visible) => { return [...visiblePeers(configuration, visible), ...externalRecipients(configuration)]; },
+	buildPayload: async () => {
+		const users = await readUsers();
+		return (users ? { users } : null);
+	},
+	discover: () => { return discovery.discover(); },
+	call: (peerId, event, payload) => { return hostModule.getPlugin('peer').call(peerId, event, payload); }
+});
 
 const readIncoming = (payload) => {
 	return (Array.isArray(payload?.users) ? payload.users : []).filter((record) => {
 		return (typeof record?.username === 'string' && USERNAME_PATTERN.test(record.username));
 	});
-};
-
-const sync = async () => {
-	if (syncing) {
-		syncAgain = true;
-		return;
-	}
-
-	syncing = true;
-	try {
-		do {
-			syncAgain = false;
-			const { peers, externalPeers } = await DataService.getConfiguration();
-			const recipients = (externalPeers || []).filter((peer) => { return peer.role === 'recipient'; });
-			if (!(peers || []).length && !recipients.length) {
-				sent.clear();
-				continue;
-			}
-
-			const users = await readUsers();
-			if (!users || !await holdsVirtualIp()) {
-				sent.clear();
-				continue;
-			}
-
-			const visible = new Set(discovery.discover().map((node) => { return node.id; }));
-			const payload = { users };
-			const digest = JSON.stringify(payload);
-			for (const peer of [...(peers || []).filter((entry) => { return visible.has(entry.id); }), ...recipients].filter((entry) => { return sent.get(entry.id) !== digest; })) {
-				sent.set(peer.id, digest);
-				try {
-					await hostModule.getPlugin('peer').call(peer.id, 'users:sync', payload);
-					log.info(`Sent the users to ${peer.name || peer.address}.`);
-				} catch (error) {
-					sent.delete(peer.id);
-					log.warn(`Could not send the users to ${peer.name || peer.address}:`, error);
-				}
-			}
-		} while (syncAgain);
-	} catch (error) {
-		log.warn('Could not send the users:', error);
-	} finally {
-		syncing = false;
-	}
 };
 
 const receive = async (peer, payload) => {

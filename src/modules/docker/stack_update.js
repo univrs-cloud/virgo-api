@@ -9,7 +9,8 @@ import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { IMAGES_PROPERTY, SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
+import { isNodeApp } from '../../utils/datasets.js';
+import { IMAGES_PROPERTY } from '../../utils/pool.js';
 
 const streamPipeline = promisify(stream.pipeline);
 const SNAPSHOT_PREFIX = 'update_';
@@ -53,12 +54,6 @@ const takeSnapshot = async (job, module, name, title, containers) => {
 	}
 };
 
-const isNodeApp = async (module, name) => {
-	const dataset = `${module.appsDataset}/${name}`;
-	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', SCOPE_PROPERTY, dataset], { reject: false });
-	return (exitCode === 0 && JSON.parse(zfsGet || '{}')?.datasets?.[dataset]?.properties?.[SCOPE_PROPERTY]?.value?.toLowerCase() === NODE_SCOPE);
-};
-
 const updateApp = async (job, module) => {
 	const { config } = job.data;
 	const existingApp = await DataService.getApplication(config?.name);
@@ -66,7 +61,7 @@ const updateApp = async (job, module) => {
 		throw new Error(`App not found.`);
 	}
 
-	if (!await holdsVirtualIp() && !await isNodeApp(module, config.name)) {
+	if (!await holdsVirtualIp() && !await isNodeApp(config.name)) {
 		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 

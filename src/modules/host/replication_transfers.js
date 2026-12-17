@@ -2,15 +2,14 @@ import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { POOL_NAME, APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET, SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
+import { isNodeApp, listReplicas } from '../../utils/datasets.js';
+import { POOL_NAME, APPS_DATASET, REPLICA_PROPERTY, REPLICATED_PARENTS } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:replication_transfers');
 
 const SSH_CONFIG_PATH = '/etc/virgo-replication/ssh_config';
 const REPLICAS_DATASET = `${POOL_NAME}/replicas`;
-const REPLICA_PROPERTY = 'univrs:replica-of';
-const REPLICATED_PARENTS = [APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET];
 const NAME_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const SIZE_PATTERN = /\(~ ([0-9.]+) (KB|MB|GB)(?: remaining)?\)/;
 const SIZE_UNITS = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
@@ -20,6 +19,7 @@ const RETRY_AFTER_INTERRUPTION_MS = 3 * 60000;
 const SILENCE_LIMIT_MS = 10 * 60000;
 const BEHIND_AFTER_MS = 24 * 3600000;
 const PROGRESS_REPORT_MS = 5000;
+const SWITCH_OVER_POLL_MS = 2000;
 
 let hostModule = null;
 let checking = false;
@@ -66,23 +66,19 @@ const saveRecord = async (record) => {
 };
 
 const readSnapshots = async (dataset) => {
-	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-t', 'snapshot', '-j', '--json-int', '-o', 'name,creation', '-d', '1', dataset], { reject: false });
+	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-t', 'snapshot', '-j', '--json-int', '-o', 'name,creation,createtxg', '-d', '1', dataset], { reject: false });
 	if (exitCode !== 0) {
 		return [];
 	}
 
 	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).map((snapshot) => {
-		return { name: snapshot.name.slice(snapshot.name.indexOf('@') + 1), createdAt: snapshot.properties?.creation?.value * 1000 };
-	}).sort((a, b) => { return a.createdAt - b.createdAt; });
+		return { name: snapshot.name.slice(snapshot.name.indexOf('@') + 1), createdAt: snapshot.properties?.creation?.value * 1000, transactionGroup: snapshot.properties?.createtxg?.value };
+	}).sort((a, b) => { return a.transactionGroup - b.transactionGroup; });
 };
 
 const readProperty = async (dataset, property) => {
 	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', property, dataset], { reject: false });
 	return (exitCode === 0 ? JSON.parse(zfsGet || '{}')?.datasets?.[dataset]?.properties?.[property]?.value ?? null : null);
-};
-
-const isNodeScoped = async (dataset) => {
-	return ((await readProperty(dataset, SCOPE_PROPERTY)) || '').toLowerCase() === NODE_SCOPE;
 };
 
 const publish = async () => {
@@ -218,7 +214,7 @@ const check = async () => {
 
 const toggle = async (config, socket, module) => {
 	const { dataset, nodeId, isEnabled } = config || {};
-	if (!isReplicableDataset(dataset) || await isNodeScoped(dataset) || await readProperty(dataset, REPLICA_PROPERTY) !== '-') {
+	if (!isReplicableDataset(dataset) || (dataset.startsWith(`${APPS_DATASET}/`) && await isNodeApp(dataset.slice(APPS_DATASET.length + 1))) || await readProperty(dataset, REPLICA_PROPERTY) !== '-') {
 		return { status: 'failed', message: 'This cannot be replicated.' };
 	}
 
@@ -389,18 +385,6 @@ const pull = async (peer, isExternal, payload) => {
 	return { status: 'ok' };
 };
 
-const listReplicas = async () => {
-	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${REPLICA_PROPERTY}`, ...REPLICATED_PARENTS], { reject: false });
-	if (exitCode !== 0) {
-		return [];
-	}
-
-	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).filter((dataset) => {
-		const source = dataset.properties?.[REPLICA_PROPERTY]?.value;
-		return (Boolean(source) && source !== '-');
-	}).map((dataset) => { return dataset.name; });
-};
-
 const stopClusterTransfers = async () => {
 	const running = [...pulling.values()].filter((entry) => { return !entry.isExternal; });
 	for (const entry of running.filter((item) => { return item.subprocess?.pid; })) {
@@ -459,6 +443,47 @@ const followVirtualIp = async () => {
 	isHolder = holds;
 };
 
+const sleep = (ms) => {
+	return new Promise((resolve) => { setTimeout(resolve, ms); });
+};
+
+const replicateNow = async (dataset, nodeId, timeoutMs) => {
+	const key = keyOf(dataset, nodeId);
+	const target = (await readTargets()).find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
+	const node = (await readNodes()).find((entry) => { return entry.id === nodeId; });
+	const newest = (await readSnapshots(dataset)).at(-1);
+	if (!target || !node || !newest) {
+		throw new Error(`${dataset} is not replicated to ${node?.name || node?.address || nodeId}.`);
+	}
+
+	if (transfers.get(key)?.state !== 'running') {
+		transfers.delete(key);
+	}
+
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const record = (await readRecords()).find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
+		const received = (await readSnapshots(dataset)).find((snapshot) => { return snapshot.name === record?.lastSnapshot; });
+		if (received && received.transactionGroup >= newest.transactionGroup) {
+			return;
+		}
+
+		const transfer = transfers.get(key);
+		if (transfer?.state === 'failed') {
+			throw new Error(transfer.error || `${dataset} could not be replicated.`);
+		}
+
+		if (transfer?.state !== 'running') {
+			transfers.delete(key);
+			await request(target, node);
+		}
+
+		await sleep(SWITCH_OVER_POLL_MS);
+	}
+
+	throw new Error(`${dataset} did not finish replicating in time.`);
+};
+
 const register = (module) => {
 	hostModule = module;
 	holdsVirtualIp().then((holds) => { isHolder = holds; });
@@ -481,6 +506,7 @@ export default {
 	register,
 	pull,
 	receiveStatus,
+	replicateNow,
 	commands: {
 		'host:replications:toggle': { handler: toggle }
 	}

@@ -6,7 +6,7 @@ import ini from 'ini';
 import BaseModule from '../base.js';
 import BackupDisk from '../../utils/backup_disk.js';
 import * as sanoid from '../../utils/sanoid.js';
-import { POOL_NAME, SHARES_CONFIG_DIR, APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET } from '../../utils/pool.js';
+import { SHARES_CONFIG_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET, REPLICA_PROPERTY, PARENT_DATASETS } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('share');
@@ -166,7 +166,7 @@ class ShareModule extends BaseModule {
 	}
 
 	async #getZfsDatasets() {
-		const { stdout: zfsList } = await execa('zfs', ['list', '-o', 'name,mountpoint,used,available,referenced,refquota,usedbydataset,usedbysnapshots,logicalused', '-j', '--json-int']);
+		const { stdout: zfsList } = await execa('zfs', ['list', '-o', `name,mountpoint,used,available,referenced,refquota,usedbydataset,usedbysnapshots,logicalused,${REPLICA_PROPERTY}`, '-j', '--json-int']);
 		const datasets = JSON.parse(zfsList || '{}')?.datasets || {};
 		return Object.values(datasets).map((dataset) => {
 			const props = dataset.properties || {};
@@ -179,7 +179,8 @@ class ShareModule extends BaseModule {
 				refquota: props.refquota?.value || null,
 				usedbydataset: props.usedbydataset?.value ?? null,
 				usedbysnapshots: props.usedbysnapshots?.value ?? null,
-				logicalused: props.logicalused?.value ?? null
+				logicalused: props.logicalused?.value ?? null,
+				replicaOf: ([undefined, '-'].includes(props[REPLICA_PROPERTY]?.value) ? null : props[REPLICA_PROPERTY].value)
 			};
 		});
 	}
@@ -231,6 +232,7 @@ class ShareModule extends BaseModule {
 					path: value['path'],
 					dataset: null,
 					hasDataset: false,
+					replicaOf: null,
 					snapshotPolicy: null,
 					validUsers: value['valid users']?.split(/[\s,]+/).filter(Boolean),
 					size: 0,
@@ -252,6 +254,7 @@ class ShareModule extends BaseModule {
 					if (dataset) {
 						share.dataset = dataset.name;
 						share.hasDataset = true;
+						share.replicaOf = dataset.replicaOf;
 						share.snapshotPolicy = snapshotPolicies[dataset.name] ?? null;
 						share.alloc = dataset.referenced ?? 0;
 						share.size = dataset.refquota ?? ((dataset.used ?? 0) + (dataset.available ?? 0));
@@ -264,7 +267,8 @@ class ShareModule extends BaseModule {
 						};
 					} else if (value['path']) {
 						const parent = findParentDataset(value['path']);
-						share.hasDataset = Boolean(parent && ![POOL_NAME, APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET].includes(parent.name));
+						share.hasDataset = Boolean(parent && !PARENT_DATASETS.includes(parent.name));
+						share.replicaOf = (share.hasDataset ? parent.replicaOf : null);
 						const projectspace = projectspaceByPath.get(value['path']) ?? null;
 						const projectspaceUsed = (projectspace !== null && parent ? projectspaceUsageByDataset.get(parent.name)?.get(projectspace) : undefined);
 						share.alloc = projectspaceUsed ?? 0;

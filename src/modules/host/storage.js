@@ -4,7 +4,7 @@ import * as database from '../../database/index.js';
 import * as nodeDatabase from '../../database/node.js';
 import DataService from '../../database/data_service.js';
 import { getTopology, getVdevArguments } from '../../utils/topology.js';
-import { POOL_NAME, POOL_SETTINGS_DIR, SHARES_CONFIG_DIR, APPS_DATASET, APPS_DIR, CONFIG_ASSETS_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET, BACKUP_DISKS_DIR } from '../../utils/pool.js';
+import { POOL_NAME, POOL_SETTINGS_DIR, SHARES_CONFIG_DIR, APPS_DATASET, APPS_DIR, CONFIG_ASSETS_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET, BACKUP_DISKS_DIR, SHARE_FILES } from '../../utils/pool.js';
 import { OWNER_NAME, OWNER_GROUP } from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
@@ -28,7 +28,6 @@ const DOCKER_DATA = [
 	{ path: '/var/lib/containerd', backup: '/var/lib/containerd.orig', dataset: `${POOL_NAME}/containerd` }
 ];
 const DOCKER_NETWORK = ['--driver=bridge', '--subnet=172.30.0.0/16', '--ip-range=172.30.10.0/24', '--gateway=172.30.0.1', 'virgo'];
-const SHARE_FILES = ['downloads.conf', 'folders.conf', 'time_capsule.conf'];
 const OWNER = `${OWNER_NAME}:${OWNER_GROUP}`;
 
 let scanning = null;

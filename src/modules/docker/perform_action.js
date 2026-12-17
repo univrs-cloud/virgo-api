@@ -8,7 +8,7 @@ import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js
 import DataService from '../../database/data_service.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
+import { isNodeApp } from '../../utils/datasets.js';
 import { createLog } from '../../utils/log.js';
 import { formatPortConflicts, getPortConflicts } from '../../utils/port_conflicts.js';
 
@@ -64,12 +64,6 @@ const downloadComposeFile = async (job, module, template, name, composeProjectDi
 	}
 };
 
-const isNodeApp = async (module, name) => {
-	const dataset = `${module.appsDataset}/${name}`;
-	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', SCOPE_PROPERTY, dataset], { reject: false });
-	return (exitCode === 0 && JSON.parse(zfsGet || '{}')?.datasets?.[dataset]?.properties?.[SCOPE_PROPERTY]?.value?.toLowerCase() === NODE_SCOPE);
-};
-
 const performAppAction = async (job, module) => {
 	const { config } = job.data;
 	if (!allowedAppActions.includes(config?.action)) {
@@ -94,7 +88,7 @@ const performAppAction = async (job, module) => {
 	if (composeProject === false) {
 		throw new Error(`${title} app is not set up to perform ${config.action} action.`);
 	}
-	if (['start', 'restart', 'recreate'].includes(config.action) && !await holdsVirtualIp() && !await isNodeApp(module, config.name)) {
+	if (['start', 'restart', 'recreate'].includes(config.action) && !await holdsVirtualIp() && !await isNodeApp(config.name)) {
 		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 	if (['start', 'restart', 'recreate'].includes(config.action)) {
