@@ -900,7 +900,7 @@ const attachNamespace = () => {
 		handle('replication:verify', async (payload, respond) => {
 			log.info(`${connection.identity.peer.name || connection.identity.peer.address} asked this node to log in to it for backups.`);
 			try {
-				await hostModule?.getPlugin('replication')?.verify(connection.identity.peer.id);
+				await hostModule?.getPlugin('replication_access')?.verify(connection.identity.peer.id);
 				respond({ status: 'ok', clock: await loadClock() });
 			} catch (error) {
 				const self = await describeSelf();
@@ -911,7 +911,7 @@ const attachNamespace = () => {
 		});
 		handle('replication:exchange', async (payload, respond) => {
 			log.info(`${connection.identity.peer.name || connection.identity.peer.address} sent its backup keys.`);
-			const identity = await hostModule?.getPlugin('replication')?.exchange(connection.identity.peer.id, payload);
+			const identity = await hostModule?.getPlugin('replication_access')?.exchange(connection.identity.peer.id, payload);
 			respond(identity ? { status: 'ok', ...identity, clock: await loadClock() } : { status: 'failed', message: 'Could not prepare replication.' });
 		});
 		handle('replication:pull', async (payload, respond) => {
@@ -921,7 +921,7 @@ const attachNamespace = () => {
 				return;
 			}
 
-			const answer = (await hostModule?.getPlugin('replication_transfers')?.pull(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not start the replication.' };
+			const answer = (await hostModule?.getPlugin('replication')?.pull(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not start the replication.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('replication:status', async (payload, respond) => {
@@ -931,7 +931,7 @@ const attachNamespace = () => {
 				return;
 			}
 
-			const answer = (await hostModule?.getPlugin('replication_transfers')?.receiveStatus(sender, payload)) || { status: 'failed', message: 'Could not take the replication status.' };
+			const answer = (await hostModule?.getPlugin('replication')?.receiveStatus(sender, payload)) || { status: 'failed', message: 'Could not take the replication status.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('replication:summary', async (payload, respond) => {
@@ -941,7 +941,7 @@ const attachNamespace = () => {
 				return;
 			}
 
-			const answer = (await hostModule?.getPlugin('replication_transfers')?.receiveSummary(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not take the replication summary.' };
+			const answer = (await hostModule?.getPlugin('replication')?.receiveSummary(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not take the replication summary.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('snapshotRules:sync', async (payload, respond) => {
@@ -1342,7 +1342,7 @@ const adoptExternal = async (job, module) => {
 	await saveExternalPeer({ id: node.id, name, address, key: response.key, role: 'recipient' });
 	await reportProgress(job, module, `Setting up backups with ${name}...`);
 	try {
-		await module.getPlugin('replication').pair(node.id);
+		await module.getPlugin('replication_access').pair(node.id);
 		log.info(`Exchanged backup keys with ${name}, asking it to log in to this node.`);
 		await call(node.id, 'replication:verify', {}, REQUEST_TIMEOUT_MS * 2);
 		log.info(`${name} logged in to this node for backups.`);

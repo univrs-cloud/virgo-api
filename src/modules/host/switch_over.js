@@ -104,7 +104,7 @@ const prepare = async (job, peerId) => {
 
 		for (const dataset of datasets) {
 			await hostModule.updateJobProgress(job, `Replicating ${dataset} to ${name}...`);
-			await hostModule.getPlugin('replication_transfers').replicateNow(dataset, peerId, REPLICATION_TIMEOUT_MS);
+			await hostModule.getPlugin('replication').replicateNow(dataset, peerId, REPLICATION_TIMEOUT_MS);
 		}
 	} catch (error) {
 		log.warn(`Switching over to ${name} failed; starting the apps and file sharing here again:`, error);

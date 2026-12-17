@@ -1,327 +1,628 @@
-import fs from 'fs/promises';
-import path from 'path';
 import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
-import * as discovery from './discovery.js';
-import { isNodeId } from '../../utils/node_id.js';
+import * as sanoid from '../../utils/sanoid.js';
+import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import { isNodeApp, listReplicas } from '../../utils/datasets.js';
+import { POOL_NAME, APPS_DATASET, REPLICA_PROPERTY, REPLICATED_PARENTS } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:replication');
 
-const USER_NAME = 'virgo-replication';
-const HOME_PATH = '/var/lib/virgo-replication';
-const SHELL_PATH = '/bin/sh';
-const AUTHORIZED_KEYS_PATH = path.join(HOME_PATH, '.ssh', 'authorized_keys');
-const CLIENT_PATH = '/etc/virgo-replication';
-const PRIVATE_KEY_PATH = path.join(CLIENT_PATH, 'id_ed25519');
-const PUBLIC_KEY_PATH = `${PRIVATE_KEY_PATH}.pub`;
-const KNOWN_HOSTS_PATH = path.join(CLIENT_PATH, 'known_hosts');
-const SHELL_COMMAND_PATH = '/usr/local/bin/virgo-replication-shell';
-const SSH_CONFIG_PATH = path.join(CLIENT_PATH, 'ssh_config');
-const HOST_KEY_PATH = '/etc/ssh/ssh_host_ed25519_key.pub';
-const POOL_PERMISSIONS = 'send,hold,release';
-const KEY_PATTERN = /^ssh-ed25519 [A-Za-z0-9+/]+={0,3}$/;
-const ADDRESS_PATTERN = /^[0-9a-f.:]+$/i;
-const SSH_TIMEOUT_SECONDS = 10;
+const SSH_CONFIG_PATH = '/etc/virgo-replication/ssh_config';
+const REPLICAS_DATASET = `${POOL_NAME}/replicas`;
+const NAME_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+const SIZE_PATTERN = /\(~ ([0-9.]+) (KB|MB|GB)(?: remaining)?\)/;
+const SIZE_UNITS = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
+const CHECK_INTERVAL_MS = 60000;
+const RETRY_AFTER_FAILURE_MS = 10 * 60000;
+const RETRY_AFTER_INTERRUPTION_MS = 3 * 60000;
+const SILENCE_LIMIT_MS = 10 * 60000;
+const BEHIND_AFTER_MS = 24 * 3600000;
+const PROGRESS_REPORT_MS = 5000;
+const SWITCH_OVER_POLL_MS = 2000;
+const SUMMARY_REFRESH_MS = 5 * 60000;
+const SUMMARY_SILENCE_MS = 15 * 60000;
 
 let hostModule = null;
-let syncing = false;
-let syncAgain = false;
-let lock = Promise.resolve();
-const exchanged = new Set();
+let checking = false;
+let checkAgain = false;
+const transfers = new Map();
+const pulling = new Map();
+const newestSnapshots = new Map();
+const sentSummaries = new Map();
+const unreachableTargets = new Set();
+let isHolder = null;
+let isPromoting = false;
+let receivedQueue = Promise.resolve();
 
-const exclusive = (task) => {
-	const run = lock.then(task);
-	lock = run.catch(() => {});
+const keyOf = (dataset, nodeId) => {
+	return `${dataset}|${nodeId}`;
+};
+
+const isReplicableDataset = (dataset) => {
+	if (typeof dataset !== 'string') {
+		return false;
+	}
+
+	const parent = REPLICATED_PARENTS.find((entry) => { return dataset.startsWith(`${entry}/`); });
+	const name = (parent ? dataset.slice(parent.length + 1) : '');
+	return (Boolean(parent) && NAME_PATTERN.test(name));
+};
+
+const readNodes = async () => {
+	const { peers, externalPeers } = await DataService.getConfiguration();
+	return [
+		...(peers || []).map((peer) => { return { ...peer, isExternal: false }; }),
+		...(externalPeers || []).map((peer) => { return { ...peer, isExternal: true }; })
+	];
+};
+
+const readTargets = async () => {
+	return (await DataService.getConfiguration()).replicationTargets || [];
+};
+
+const readRecords = async () => {
+	return (await DataService.getConfiguration()).replicationRecords || [];
+};
+
+const saveRecord = async (record) => {
+	const records = await readRecords();
+	await DataService.setConfiguration('replicationRecords', [...records.filter((entry) => { return keyOf(entry.dataset, entry.nodeId) !== keyOf(record.dataset, record.nodeId); }), record]);
+};
+
+const readSnapshots = async (dataset) => {
+	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-t', 'snapshot', '-j', '--json-int', '-o', 'name,creation,createtxg', '-d', '1', dataset], { reject: false });
+	if (exitCode !== 0) {
+		return [];
+	}
+
+	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).map((snapshot) => {
+		return { name: snapshot.name.slice(snapshot.name.indexOf('@') + 1), createdAt: snapshot.properties?.creation?.value * 1000, transactionGroup: snapshot.properties?.createtxg?.value };
+	}).sort((a, b) => { return a.transactionGroup - b.transactionGroup; });
+};
+
+const readProperty = async (dataset, property) => {
+	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', property, dataset], { reject: false });
+	return (exitCode === 0 ? JSON.parse(zfsGet || '{}')?.datasets?.[dataset]?.properties?.[property]?.value ?? null : null);
+};
+
+const publish = async () => {
+	const targets = await readTargets();
+	const records = await readRecords();
+	const replications = {};
+	const pairs = [
+		...targets.map((target) => { return { ...target, isEnabled: true }; }),
+		...records.filter((record) => { return !targets.some((target) => { return keyOf(target.dataset, target.nodeId) === keyOf(record.dataset, record.nodeId); }); }).map((record) => { return { dataset: record.dataset, nodeId: record.nodeId, isEnabled: false }; })
+	];
+	for (const pair of pairs) {
+		const record = records.find((entry) => { return keyOf(entry.dataset, entry.nodeId) === keyOf(pair.dataset, pair.nodeId); });
+		const transfer = (pair.isEnabled ? transfers.get(keyOf(pair.dataset, pair.nodeId)) : null);
+		replications[pair.dataset] = [...(replications[pair.dataset] || []), {
+			nodeId: pair.nodeId,
+			isEnabled: pair.isEnabled,
+			state: (transfer?.state || (record?.lastSucceededAt ? 'succeeded' : 'pending')),
+			sent: (transfer?.sent ?? null),
+			total: (transfer?.total ?? null),
+			error: (transfer?.error ?? null),
+			lastAttemptAt: (transfer?.lastAttemptAt ?? null),
+			nextAttemptAt: (transfer?.nextAttemptAt ?? null),
+			lastSucceededAt: (record?.lastSucceededAt ?? null),
+			oldestSnapshotAt: (record?.oldestSnapshotAt ?? null),
+			isBehind: Boolean(record?.lastSucceededAt && newestSnapshots.get(pair.dataset)?.createdAt - record.lastSucceededAt > BEHIND_AFTER_MS)
+		}];
+	}
+	hostModule.setState('replications', replications);
+	hostModule.emitChanged('host:replications', replications, { audience: 'admin' });
+	await sendSummaries(replications);
+};
+
+const sendSummaries = async (replications) => {
+	const nodes = await readNodes();
+	const summaries = new Map(nodes.filter((node) => { return node.role !== 'source'; }).map((node) => { return [node.id, {}]; }));
+	for (const [dataset, entries] of Object.entries(replications)) {
+		for (const entry of entries) {
+			summaries.set(entry.nodeId, { ...(summaries.get(entry.nodeId) || {}), [dataset]: { isEnabled: entry.isEnabled, state: entry.state, isBehind: entry.isBehind, error: entry.error, lastSucceededAt: entry.lastSucceededAt } });
+		}
+	}
+
+	const now = Date.now();
+	summaries.forEach((summary, nodeId) => {
+		const body = JSON.stringify(summary);
+		const sent = sentSummaries.get(nodeId);
+		if (sent?.body === body && (body === '{}' || now - sent.sentAt < SUMMARY_REFRESH_MS)) {
+			return;
+		}
+
+		const attempt = { body, sentAt: now };
+		sentSummaries.set(nodeId, attempt);
+		hostModule.getPlugin('peer').call(nodeId, 'replication:summary', { replications: summary }).then(() => {
+			unreachableTargets.delete(nodeId);
+		}, (error) => {
+			if (sentSummaries.get(nodeId) === attempt) {
+				sentSummaries.delete(nodeId);
+			}
+
+			if (!unreachableTargets.has(nodeId)) {
+				const node = nodes.find((entry) => { return entry.id === nodeId; });
+				unreachableTargets.add(nodeId);
+				log.warn(`Could not tell ${node?.name || node?.address || nodeId} how its replications stand:`, error);
+			}
+		});
+	});
+};
+
+const withReceived = (task) => {
+	const run = receivedQueue.then(task);
+	receivedQueue = run.catch(() => {});
 	return run;
 };
 
-const prepareLocally = async (task) => {
-	try {
-		return await exclusive(task);
-	} catch (error) {
-		throw new Error('This node could not prepare its backups. Try again, or restart it if it keeps failing.', { cause: error });
-	}
+const publishReceived = async () => {
+	const entries = ((await DataService.getConfiguration()).receivedReplications || []);
+	const now = Date.now();
+	const receivedReplications = Object.fromEntries(entries.map((entry) => { return [entry.dataset, { ...entry, isDisconnected: now - entry.receivedAt > SUMMARY_SILENCE_MS }]; }));
+	hostModule.setState('receivedReplications', receivedReplications);
+	hostModule.emitChanged('host:replications:received', receivedReplications, { audience: 'admin' });
 };
 
-const readKey = async (filePath) => {
-	const content = await fs.readFile(filePath, 'utf8').catch(() => { return ''; });
-	const key = content.trim().split(/\s+/).slice(0, 2).join(' ');
-	return (KEY_PATTERN.test(key) ? key : null);
-};
-
-const writeIfChanged = async (filePath, content, mode) => {
-	const current = await fs.readFile(filePath, 'utf8').catch(() => { return null; });
-	if (current !== content) {
-		const temporary = `${filePath}.tmp`;
-		await fs.writeFile(temporary, content, { encoding: 'utf8', mode });
-		await fs.rename(temporary, filePath);
-		log.info(`Updated ${filePath}.`);
+const receiveSummary = async (peer, isExternal, payload) => {
+	const replications = payload?.replications;
+	if (!replications || typeof replications !== 'object') {
+		return { status: 'failed', message: 'That is not a replication summary.' };
 	}
 
-	await fs.chown(filePath, 0, 0);
-	await fs.chmod(filePath, mode);
+	const now = Date.now();
+	const received = Object.entries(replications).filter(([dataset, entry]) => { return isReplicableDataset(dataset) && entry && typeof entry === 'object'; }).map(([dataset, entry]) => {
+		return {
+			dataset: localDatasetOf(peer, isExternal, dataset),
+			sourceId: peer.id,
+			isEnabled: Boolean(entry.isEnabled),
+			state: (typeof entry.state === 'string' ? entry.state : null),
+			isBehind: Boolean(entry.isBehind),
+			error: (typeof entry.error === 'string' ? entry.error : null),
+			lastSucceededAt: (Number(entry.lastSucceededAt) || null),
+			receivedAt: now
+		};
+	});
+	await withReceived(async () => {
+		const kept = ((await DataService.getConfiguration()).receivedReplications || []).filter((entry) => { return entry.sourceId !== peer.id; });
+		await DataService.setConfiguration('receivedReplications', [...kept, ...received]);
+	});
+	await publishReceived();
+	return { status: 'ok' };
 };
 
-const ensureDirectory = async (directory, mode) => {
-	await fs.mkdir(directory, { recursive: true });
-	await fs.chown(directory, 0, 0);
-	await fs.chmod(directory, mode);
-};
+const forgetRemovedNodes = async () => {
+	const { peers, externalPeers, replicationTargets, replicationRecords } = await DataService.getConfiguration();
+	const peerIds = [...(peers || []), ...(externalPeers || [])].map((node) => { return node.id; });
+	const nodeIds = [...(peers || []), ...(externalPeers || [])].filter((node) => { return node.role !== 'source'; }).map((node) => { return node.id; });
+	const targets = (replicationTargets || []);
+	const records = (replicationRecords || []);
+	const keptTargets = targets.filter((target) => { return nodeIds.includes(target.nodeId); });
+	const keptRecords = records.filter((record) => { return nodeIds.includes(record.nodeId); });
+	if (keptTargets.length !== targets.length) {
+		await DataService.setConfiguration('replicationTargets', keptTargets);
+	}
 
-const ensureUser = async () => {
-	const { exitCode, stdout } = await execa('getent', ['passwd', USER_NAME], { reject: false });
-	if (exitCode !== 0) {
-		await execa('useradd', ['--system', '--home-dir', HOME_PATH, '--shell', SHELL_PATH, USER_NAME]);
-	} else {
-		const [, , , , , home, shell] = stdout.trim().split(':');
-		if (home !== HOME_PATH || shell !== SHELL_PATH) {
-			await execa('usermod', ['--home', HOME_PATH, '--shell', SHELL_PATH, USER_NAME]);
+	if (keptRecords.length !== records.length) {
+		await DataService.setConfiguration('replicationRecords', keptRecords);
+	}
+
+	await withReceived(async () => {
+		const received = ((await DataService.getConfiguration()).receivedReplications || []);
+		const keptReceived = received.filter((entry) => { return peerIds.includes(entry.sourceId); });
+		if (keptReceived.length !== received.length) {
+			await DataService.setConfiguration('receivedReplications', keptReceived);
 		}
-	}
-
-	const { stdout: shadow } = await execa('getent', ['shadow', USER_NAME]);
-	if (shadow.trim().split(':')[1] !== '*') {
-		await execa('usermod', ['--password', '*', USER_NAME]);
-	}
-
-	await ensureDirectory(HOME_PATH, 0o755);
-	await ensureDirectory(path.dirname(AUTHORIZED_KEYS_PATH), 0o755);
-};
-
-const ensureClientKey = async () => {
-	await ensureDirectory(CLIENT_PATH, 0o700);
-	const { exitCode, stdout } = await execa('ssh-keygen', ['-y', '-f', PRIVATE_KEY_PATH], { reject: false });
-	const derived = stdout.trim().split(/\s+/).slice(0, 2).join(' ');
-	if (exitCode === 0 && KEY_PATTERN.test(derived)) {
-		if (await readKey(PUBLIC_KEY_PATH) !== derived) {
-			await writeIfChanged(PUBLIC_KEY_PATH, `${derived} ${USER_NAME}\n`, 0o644);
-		}
-
-		return derived;
-	}
-
-	log.info('The replication key is missing or unreadable; creating a new one.');
-	await fs.rm(PRIVATE_KEY_PATH, { force: true });
-	await fs.rm(PUBLIC_KEY_PATH, { force: true });
-	await execa('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', USER_NAME, '-f', PRIVATE_KEY_PATH]);
-	await fs.chmod(PRIVATE_KEY_PATH, 0o600);
-	return readKey(PUBLIC_KEY_PATH);
-};
-
-const ensureHostKey = async () => {
-	const existing = await readKey(HOST_KEY_PATH);
-	if (existing) {
-		return existing;
-	}
-
-	log.info('The SSH host key is missing; creating it.');
-	await execa('ssh-keygen', ['-A']);
-	await execa('systemctl', ['reload-or-restart', 'ssh'], { reject: false });
-	return readKey(HOST_KEY_PATH);
-};
-
-const ensurePoolPermissions = async () => {
-	const { stdout: zpoolList } = await execa('zpool', ['list', '-j']);
-	const pools = Object.keys(JSON.parse(zpoolList || '{}')?.pools || {});
-	for (const pool of pools) {
-		await execa('zfs', ['allow', '-u', USER_NAME, POOL_PERMISSIONS, pool]);
-	}
-};
-
-const ensureLocal = async () => {
-	await ensureUser();
-	const publicKey = await ensureClientKey();
-	const hostKey = await ensureHostKey();
-	await ensurePoolPermissions();
-	return (publicKey && hostKey ? { publicKey, hostKey } : null);
-};
-
-const readPeers = async () => {
-	const { peers, externalPeers } = await DataService.getConfiguration();
-	return [...(peers || []), ...(externalPeers || [])];
-};
-
-const readReachablePeers = async () => {
-	const { peers, externalPeers } = await DataService.getConfiguration();
-	const visible = new Set(discovery.discover().map((node) => { return node.id; }));
-	return [...(peers || []).filter((peer) => { return visible.has(peer.id); }), ...(externalPeers || [])];
-};
-
-const readIdentities = async () => {
-	return (await DataService.getConfiguration()).replicationPeers || [];
-};
-
-const storeIdentity = async (peerId, publicKey, hostKey) => {
-	const identities = await readIdentities();
-	const current = identities.find((entry) => { return entry.id === peerId; });
-	if (current?.publicKey === publicKey && current?.hostKey === hostKey) {
-		return;
-	}
-
-	await DataService.setConfiguration('replicationPeers', [...identities.filter((entry) => { return entry.id !== peerId; }), { id: peerId, publicKey, hostKey }]);
-	log.info(`Stored new backup keys for ${peerId}.`);
-};
-
-const writeAccess = async () => {
-	const peers = await readPeers();
-	const identities = await readIdentities();
-	const kept = identities.filter((entry) => { return peers.some((peer) => { return peer.id === entry.id; }); });
-	if (kept.length !== identities.length) {
-		await DataService.setConfiguration('replicationPeers', kept);
-	}
-
-	const entries = peers.map((peer) => {
-		return { peer, identity: kept.find((entry) => { return entry.id === peer.id; }) };
-	}).filter(({ peer, identity }) => {
-		return identity && isNodeId(peer.id) && ADDRESS_PATTERN.test(String(peer.address || ''));
 	});
 
-	const recipients = entries.filter(({ peer }) => { return peer.role !== 'source'; });
-	const sources = entries.filter(({ peer }) => { return peer.role !== 'recipient'; });
-	const authorizedKeys = recipients.map(({ peer, identity }) => {
-		return `command="${SHELL_COMMAND_PATH} ${peer.id}",restrict,from="${peer.address}" ${identity.publicKey} ${USER_NAME}@${peer.id}\n`;
-	}).join('');
-	const knownHosts = sources.map(({ peer, identity }) => {
-		return `${peer.id} ${identity.hostKey}\n`;
-	}).join('');
-	const sshConfig = sources.map(({ peer }) => {
-		return [
-			`Host ${peer.id}`,
-			`\tHostName ${peer.address}`,
-			`\tUser ${USER_NAME}`,
-			`\tIdentityFile ${PRIVATE_KEY_PATH}`,
-			'\tIdentitiesOnly yes',
-			`\tHostKeyAlias ${peer.id}`,
-			`\tUserKnownHostsFile ${KNOWN_HOSTS_PATH}`,
-			'\tGlobalKnownHostsFile none',
-			'\tStrictHostKeyChecking yes',
-			'\tPasswordAuthentication no',
-			'\tKbdInteractiveAuthentication no',
-			''
-		].join('\n');
-	}).join('\n');
-
-	log.info(`Backup access: ${recipients.length} node(s) may take backups from this node, this node takes backups from ${sources.length} node(s).`);
-	await writeIfChanged(AUTHORIZED_KEYS_PATH, authorizedKeys, 0o644);
-	await writeIfChanged(KNOWN_HOSTS_PATH, knownHosts, 0o600);
-	await writeIfChanged(SSH_CONFIG_PATH, sshConfig, 0o600);
+	transfers.forEach((transfer, key) => {
+		if (!nodeIds.includes(key.slice(key.lastIndexOf('|') + 1))) {
+			transfers.delete(key);
+		}
+	});
+	sentSummaries.forEach((sent, nodeId) => {
+		if (!nodeIds.includes(nodeId)) {
+			sentSummaries.delete(nodeId);
+			unreachableTargets.delete(nodeId);
+		}
+	});
+	await publish();
+	await publishReceived();
 };
 
-const readIdentity = (payload) => {
-	const publicKey = String(payload?.publicKey || '');
-	const hostKey = String(payload?.hostKey || '');
-	return (KEY_PATTERN.test(publicKey) && KEY_PATTERN.test(hostKey) ? { publicKey, hostKey } : null);
-};
-
-const exchangeWith = async (peer, own) => {
-	const identity = readIdentity(await hostModule.getPlugin('peer').call(peer.id, 'replication:exchange', own));
-	if (!identity) {
-		throw new Error(`${peer.name || peer.address} sent replication keys that are not valid.`);
+const request = async (target, node) => {
+	const key = keyOf(target.dataset, target.nodeId);
+	const now = Date.now();
+	transfers.set(key, { state: 'running', sent: 0, total: 0, lastAttemptAt: now, updatedAt: now });
+	await publish();
+	try {
+		await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset });
+		log.info(`Asked ${node.name || node.address} to replicate ${target.dataset}.`);
+	} catch (error) {
+		log.warn(`Could not ask ${node.name || node.address} to replicate ${target.dataset}:`, error);
+		transfers.set(key, { state: 'failed', error: error.message, lastAttemptAt: now, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+		await publish();
 	}
-
-	await prepareLocally(() => { return storeIdentity(peer.id, identity.publicKey, identity.hostKey); });
-	log.info(`Exchanged backup keys with ${peer.name || peer.address} (${peer.id}).`);
 };
 
-const sync = async () => {
-	if (syncing) {
-		syncAgain = true;
+const check = async () => {
+	if (checking) {
+		checkAgain = true;
 		return;
 	}
 
-	syncing = true;
+	checking = true;
 	try {
 		do {
-			syncAgain = false;
-			const own = await exclusive(ensureLocal);
-			const peers = await readReachablePeers();
-			log.info(`Exchanging backup keys with ${peers.length} node(s).`);
-			for (const peer of (own ? peers : [])) {
-				exchanged.add(peer.id);
-				try {
-					await exchangeWith(peer, own);
-				} catch (error) {
-					log.warn(`Could not exchange replication keys with ${peer.name || peer.address}:`, error);
+			checkAgain = false;
+			const targets = await readTargets();
+			const records = await readRecords();
+			const nodes = await readNodes();
+			const datasets = [...new Set(targets.map((target) => { return target.dataset; }))];
+			const policies = await sanoid.getPolicies(datasets);
+			const now = Date.now();
+			for (const target of targets) {
+				const key = keyOf(target.dataset, target.nodeId);
+				const transfer = transfers.get(key);
+				const node = nodes.find((entry) => { return entry.id === target.nodeId; });
+				if (!node) {
+					continue;
+				}
+
+				if (transfer?.state === 'running') {
+					if (now - transfer.updatedAt > SILENCE_LIMIT_MS) {
+						transfers.set(key, { state: 'failed', error: `${node.name || node.address} stopped answering.`, lastAttemptAt: transfer.lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+					}
+					continue;
+				}
+
+				if (policies[target.dataset] && policies[target.dataset].mode !== 'enabled') {
+					transfers.set(key, { state: 'paused', updatedAt: now });
+					continue;
+				}
+
+				const newest = (await readSnapshots(target.dataset)).at(-1);
+				newestSnapshots.set(target.dataset, newest);
+				const record = records.find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
+				if (!newest) {
+					transfers.set(key, { state: 'pending', updatedAt: now });
+					continue;
+				}
+
+				if (record?.lastSnapshot === newest.name) {
+					transfers.set(key, { state: 'succeeded', updatedAt: now });
+					continue;
+				}
+
+				if (newest.createdAt <= target.enabledAt) {
+					transfers.set(key, { state: 'pending', updatedAt: now });
+					continue;
+				}
+
+				if (transfer?.nextAttemptAt > now) {
+					continue;
+				}
+
+				await request(target, node);
+			}
+			await publish();
+		} while (checkAgain);
+	} catch (error) {
+		log.warn('Could not check replication:', error);
+	} finally {
+		checking = false;
+	}
+};
+
+const toggleReplication = async (job, module) => {
+	const { dataset, nodeId } = job.data.config;
+	const isEnabled = (job.data.config.isEnabled === true);
+	if (!isReplicableDataset(dataset) || (dataset.startsWith(`${APPS_DATASET}/`) && await isNodeApp(dataset.slice(APPS_DATASET.length + 1))) || await readProperty(dataset, REPLICA_PROPERTY) !== '-') {
+		throw new Error('This cannot be replicated.');
+	}
+
+	if (dataset.startsWith(`${APPS_DATASET}/`) && !await DataService.hasApplication(dataset.slice(APPS_DATASET.length + 1))) {
+		throw new Error('Apps not installed through this node cannot be replicated.');
+	}
+
+	const node = (await readNodes()).find((entry) => { return entry.id === nodeId && entry.role !== 'source'; });
+	if (!node) {
+		throw new Error('That node is no longer adopted.');
+	}
+
+	const name = dataset.slice(dataset.lastIndexOf('/') + 1);
+	await module.updateJobProgress(job, `Turning ${(isEnabled ? 'on' : 'off')} replication of ${name} to ${node.name || node.address}...`);
+	const targets = (await readTargets()).filter((target) => { return keyOf(target.dataset, target.nodeId) !== keyOf(dataset, nodeId); });
+	if (!await DataService.setConfiguration('replicationTargets', (isEnabled ? [...targets, { dataset, nodeId, enabledAt: Date.now() }] : targets))) {
+		throw new Error('The change could not be saved. Try again.');
+	}
+
+	transfers.delete(keyOf(dataset, nodeId));
+	log.info(`Replication of ${dataset} to ${node.name || node.address} turned ${(isEnabled ? 'on' : 'off')}.`);
+	await publish();
+	return `Replication of ${name} to ${node.name || node.address} turned ${(isEnabled ? 'on' : 'off')}.`;
+};
+
+const receiveStatus = async (peer, payload) => {
+	const { dataset, state } = payload || {};
+	const key = keyOf(dataset, peer.id);
+	if (!(await readTargets()).some((target) => { return keyOf(target.dataset, target.nodeId) === key; })) {
+		return { status: 'failed', message: 'This node does not replicate that to you.' };
+	}
+
+	const now = Date.now();
+	const lastAttemptAt = (transfers.get(key)?.lastAttemptAt ?? now);
+	if (state === 'running') {
+		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), lastAttemptAt, updatedAt: now });
+	} else if (state === 'succeeded') {
+		await saveRecord({ dataset, nodeId: peer.id, lastSucceededAt: now, lastSnapshot: payload.lastSnapshot, oldestSnapshotAt: (Number(payload.oldestSnapshotAt) || null) });
+		transfers.set(key, { state, updatedAt: now });
+		log.info(`${peer.name || peer.address} replicated ${dataset}.`);
+	} else if (state === 'interrupted') {
+		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_INTERRUPTION_MS, updatedAt: now });
+		log.warn(`Replication of ${dataset} to ${peer.name || peer.address} was interrupted: ${payload.error}`);
+	} else {
+		transfers.set(key, { state: 'failed', error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+		log.warn(`Replication of ${dataset} to ${peer.name || peer.address} failed: ${payload.error}`);
+	}
+
+	await publish();
+	if (state === 'succeeded') {
+		check();
+	}
+
+	return { status: 'ok' };
+};
+
+const report = async (peer, dataset, status) => {
+	try {
+		await hostModule.getPlugin('peer').call(peer.id, 'replication:status', { dataset, ...status });
+	} catch (error) {
+		log.warn(`Could not tell ${peer.name || peer.address} how replicating ${dataset} went:`, error);
+	}
+};
+
+const localDatasetOf = (peer, isExternal, dataset) => {
+	return (isExternal ? `${REPLICAS_DATASET}/${peer.id}/${dataset.slice(POOL_NAME.length + 1)}` : dataset);
+};
+
+const transfer = async (peer, isExternal, dataset, running) => {
+	const local = localDatasetOf(peer, isExternal, dataset);
+	const parent = local.slice(0, local.lastIndexOf('/'));
+	let sent = 0;
+	let total = 0;
+	let reportedAt = 0;
+	let reporting = Promise.resolve();
+	let isReporting = false;
+	let error = '';
+	try {
+		if (await readProperty(parent, 'name') === null) {
+			await execa('zfs', ['create', '-p', '-o', 'canmount=off', parent]);
+		}
+
+		if (!isExternal && (await holdsVirtualIp() || isPromoting)) {
+			log.warn(`Did not replicate ${dataset} from ${peer.name || peer.address}: this node took over the virtual IP.`);
+			return;
+		}
+
+		const subprocess = execa('syncoid', [
+			'--no-sync-snap',
+			'--no-privilege-elevation',
+			`--sshconfig=${SSH_CONFIG_PATH}`,
+			'--pv-options=-n -b',
+			`--recvoptions=${[...(isExternal ? ['u', 'o canmount=noauto'] : []), `o ${REPLICA_PROPERTY}=${peer.id}`].join(' ')}`,
+			`${peer.id}:${dataset}`,
+			local
+		], { reject: false, detached: true });
+		running.subprocess = subprocess;
+		subprocess.stdout.on('data', (chunk) => {
+			const match = chunk.toString().match(SIZE_PATTERN);
+			if (match) {
+				total = Math.round(Number(match[1]) * SIZE_UNITS[match[2]]);
+				sent = 0;
+			}
+		});
+		subprocess.stderr.on('data', (chunk) => {
+			for (const line of chunk.toString().split('\n')) {
+				if (/^\d+$/.test(line.trim())) {
+					sent = Number(line.trim());
+				} else if (line.trim()) {
+					error = line.trim();
 				}
 			}
 
-			await exclusive(writeAccess);
-		} while (syncAgain);
-	} catch (error) {
-		log.warn('Could not prepare replication:', error);
-	} finally {
-		syncing = false;
-	}
-};
-
-const exchange = async (peerId, payload) => {
-	const identity = readIdentity(payload);
-	if (!identity) {
-		return null;
-	}
-
-	try {
-		return await exclusive(async () => {
-			const own = await ensureLocal();
-			await storeIdentity(peerId, identity.publicKey, identity.hostKey);
-			await writeAccess();
-			log.info(`Received backup keys from ${peerId} and sent this node's keys back.`);
-			return own;
+			if (!isReporting && Date.now() - reportedAt > PROGRESS_REPORT_MS) {
+				reportedAt = Date.now();
+				isReporting = true;
+				reporting = report(peer, dataset, { state: 'running', sent, total: Math.max(total, sent) }).finally(() => { isReporting = false; });
+			}
 		});
-	} catch (error) {
-		log.warn('Could not prepare replication:', error);
-		return null;
+		const { exitCode } = await subprocess;
+		await reporting;
+		if (exitCode === 0) {
+			hostModule.eventEmitter.emit('replication:received');
+			const snapshots = await readSnapshots(local);
+			await report(peer, dataset, { state: 'succeeded', lastSnapshot: (snapshots.at(-1)?.name || ''), oldestSnapshotAt: (snapshots[0]?.createdAt || null) });
+			return;
+		}
+
+		const token = await readProperty(local, 'receive_resume_token');
+		if (token && token !== '-') {
+			await report(peer, dataset, { state: 'interrupted', sent, total: Math.max(total, sent), error: `The connection to ${peer.name || peer.address} dropped.` });
+			return;
+		}
+
+		log.warn(`Replicating ${dataset} from ${peer.name || peer.address} failed: ${error}`);
+		await report(peer, dataset, { state: 'failed', error: 'The replication did not finish.' });
+	} catch (caught) {
+		log.warn(`Replicating ${dataset} from ${peer.name || peer.address} failed:`, caught);
+		await reporting;
+		await report(peer, dataset, { state: 'failed', error: 'The replication did not finish.' });
 	}
 };
 
-const pair = async (peerId) => {
-	const own = await prepareLocally(ensureLocal);
-	const peer = (await readPeers()).find((entry) => { return entry.id === peerId; });
-	if (!own || !peer) {
-		throw new Error('This node could not prepare its backups. Try again, or restart it if it keeps failing.');
+const pull = async (peer, isExternal, payload) => {
+	const dataset = payload?.dataset;
+	if (!isReplicableDataset(dataset)) {
+		return { status: 'failed', message: 'That cannot be replicated.' };
 	}
 
-	await exchangeWith(peer, own);
-	await prepareLocally(writeAccess);
+	if (!isExternal && await holdsVirtualIp()) {
+		return { status: 'failed', message: 'This node holds the virtual IP and takes no replication from the cluster.' };
+	}
+
+	const local = localDatasetOf(peer, isExternal, dataset);
+	const owner = await readProperty(local, REPLICA_PROPERTY);
+	if (owner !== null && owner !== peer.id) {
+		if (isExternal) {
+			return { status: 'failed', message: 'This node already has its own data with the same name.' };
+		}
+
+		log.warn(`${local} becomes a replica of ${peer.name || peer.address}, which holds the virtual IP; changes made here since the last common snapshot are dropped.`);
+		await execa('zfs', ['set', `${REPLICA_PROPERTY}=${peer.id}`, local]);
+	}
+
+	const key = keyOf(dataset, peer.id);
+	if (!pulling.has(key)) {
+		const running = { isExternal, subprocess: null, promise: null };
+		pulling.set(key, running);
+		running.promise = transfer(peer, isExternal, dataset, running).finally(() => { pulling.delete(key); });
+	}
+
+	return { status: 'ok' };
 };
 
-const verify = async (peerId) => {
-	log.info(`Logging in to ${peerId} over SSH to check backups can be taken.`);
-	await execa('ssh', ['-F', SSH_CONFIG_PATH, '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${SSH_TIMEOUT_SECONDS}`, peerId, 'true'], { timeout: SSH_TIMEOUT_SECONDS * 2000 });
-	log.info(`SSH login to ${peerId} succeeded.`);
+const stopClusterTransfers = async () => {
+	const running = [...pulling.values()].filter((entry) => { return !entry.isExternal; });
+	for (const entry of running.filter((item) => { return item.subprocess?.pid; })) {
+		try {
+			process.kill(-entry.subprocess.pid, 'SIGTERM');
+		} catch (error) {
+			log.warn('Could not stop a replication that was still running:', error);
+		}
+	}
+
+	await Promise.allSettled(running.map((entry) => { return entry.promise; }));
+};
+
+const promoteReplicas = async () => {
+	isPromoting = true;
+	await stopClusterTransfers();
+	const replicas = await listReplicas();
+	if (!replicas.length) {
+		return;
+	}
+
+	log.info(`This node took over the virtual IP; ${replicas.length} replicated datasets become its own.`);
+	const policies = ((await DataService.getConfiguration()).receivedSnapshotPolicies || []);
+	for (const dataset of replicas) {
+		try {
+			const token = await readProperty(dataset, 'receive_resume_token');
+			if (token && token !== '-') {
+				await execa('zfs', ['receive', '-A', dataset]);
+			}
+
+			await execa('zfs', ['inherit', REPLICA_PROPERTY, dataset]);
+			const policy = policies.find((entry) => { return entry?.dataset === dataset; });
+			await sanoid.setMode(dataset, (sanoid.MODES.includes(policy?.mode) ? policy.mode : 'enabled'));
+			if (policy?.mode !== 'disabled' && policy?.rule) {
+				await sanoid.setRule(dataset, policy.rule);
+			}
+		} catch (error) {
+			log.error(`Could not make ${dataset} this node's own:`, error);
+		}
+	}
+
+	hostModule.eventEmitter.emit('configured:updated');
+	hostModule.eventEmitter.emit('shares:updated');
+};
+
+const followVirtualIp = async () => {
+	const holds = await holdsVirtualIp();
+	if (holds && isHolder === false) {
+		try {
+			await promoteReplicas();
+		} finally {
+			isPromoting = false;
+		}
+	}
+
+	isHolder = holds;
+};
+
+const sleep = (ms) => {
+	return new Promise((resolve) => { setTimeout(resolve, ms); });
+};
+
+const replicateNow = async (dataset, nodeId, timeoutMs) => {
+	const key = keyOf(dataset, nodeId);
+	const target = (await readTargets()).find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
+	const node = (await readNodes()).find((entry) => { return entry.id === nodeId; });
+	const newest = (await readSnapshots(dataset)).at(-1);
+	if (!target || !node || !newest) {
+		throw new Error(`${dataset} is not replicated to ${node?.name || node?.address || nodeId}.`);
+	}
+
+	if (transfers.get(key)?.state !== 'running') {
+		transfers.delete(key);
+	}
+
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const record = (await readRecords()).find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
+		const received = (await readSnapshots(dataset)).find((snapshot) => { return snapshot.name === record?.lastSnapshot; });
+		if (received && received.transactionGroup >= newest.transactionGroup) {
+			return;
+		}
+
+		const transfer = transfers.get(key);
+		if (transfer?.state === 'failed') {
+			throw new Error(transfer.error || `${dataset} could not be replicated.`);
+		}
+
+		if (transfer?.state !== 'running') {
+			transfers.delete(key);
+			await request(target, node);
+		}
+
+		await sleep(SWITCH_OVER_POLL_MS);
+	}
+
+	throw new Error(`${dataset} did not finish replicating in time.`);
 };
 
 const register = (module) => {
 	hostModule = module;
-	sync();
-	module.eventEmitter.on('host:peers:updated', () => {
-		sync();
-	});
-	module.eventEmitter.on('host:peers:external:updated', () => {
-		sync();
-	});
-	module.eventEmitter.on('host:storage:prepared', () => {
-		sync();
-	});
-	module.eventEmitter.on('host:discovery:updated', async (nodes) => {
-		const visible = new Set((nodes || []).map((node) => { return node.id; }));
-		exchanged.forEach((peerId) => {
-			if (!visible.has(peerId)) {
-				exchanged.delete(peerId);
-			}
+	holdsVirtualIp().then((holds) => { isHolder = holds; });
+	forgetRemovedNodes().then(check);
+	setInterval(check, CHECK_INTERVAL_MS);
+	module.eventEmitter
+		.on('host:peers:updated', () => {
+			forgetRemovedNodes();
+		})
+		.on('host:peers:external:updated', () => {
+			forgetRemovedNodes();
+		})
+		.on('host:network:virtualIp:updated', () => {
+			followVirtualIp();
 		});
-		const { peers } = await DataService.getConfiguration();
-		if ((peers || []).some((peer) => { return visible.has(peer.id) && !exchanged.has(peer.id); })) {
-			sync();
-		}
-	});
 };
 
 export default {
 	name: 'replication',
 	register,
-	exchange,
-	pair,
-	verify
+	pull,
+	receiveStatus,
+	receiveSummary,
+	replicateNow,
+	pollers: [
+		{ run: publishReceived, interval: CHECK_INTERVAL_MS, audience: 'admin' }
+	],
+	commands: {
+		'host:replications:toggle': { job: 'host:replications:toggle' }
+	},
+	jobs: {
+		'host:replications:toggle': toggleReplication
+	}
 };
