@@ -28,7 +28,6 @@ let hostModule = null;
 let syncing = false;
 let syncAgain = false;
 let lock = Promise.resolve();
-const exchanged = new Map();
 
 const exclusive = (task) => {
 	const run = lock.then(task);
@@ -156,15 +155,18 @@ const readIdentities = async () => {
 	return (await DataService.getConfiguration()).replicationPeers || [];
 };
 
-const storeIdentity = async (peerId, publicKey, hostKey) => {
+const storeIdentity = async (peerId, publicKey, hostKey, sentKeys) => {
 	const identities = await readIdentities();
 	const current = identities.find((entry) => { return entry.id === peerId; });
-	if (current?.publicKey === publicKey && current?.hostKey === hostKey) {
+	const isSameKeys = (current?.publicKey === publicKey && current?.hostKey === hostKey);
+	if (isSameKeys && current?.sentKeys === sentKeys) {
 		return;
 	}
 
-	await DataService.setConfiguration('replicationPeers', [...identities.filter((entry) => { return entry.id !== peerId; }), { id: peerId, publicKey, hostKey }]);
-	log.info(`Stored new backup keys for ${peerId}.`);
+	await DataService.setConfiguration('replicationPeers', [...identities.filter((entry) => { return entry.id !== peerId; }), { id: peerId, publicKey, hostKey, sentKeys }]);
+	if (!isSameKeys) {
+		log.info(`Stored new backup keys for ${peerId}.`);
+	}
 };
 
 const writeAccess = async () => {
@@ -224,13 +226,12 @@ const exchangeWith = async (peer, own) => {
 		throw new Error(`${peer.name || peer.address} sent replication keys that are not valid.`);
 	}
 
-	await prepareLocally(() => { return storeIdentity(peer.id, identity.publicKey, identity.hostKey); });
-	exchanged.set(peer.id, fingerprint(own));
+	await prepareLocally(() => { return storeIdentity(peer.id, identity.publicKey, identity.hostKey, fingerprint(own)); });
 	log.info(`Exchanged backup keys with ${peer.name || peer.address} (${peer.id}).`);
 };
 
 const isExchanged = async (peerId, own) => {
-	return exchanged.get(peerId) === fingerprint(own) && (await readIdentities()).some((entry) => { return entry.id === peerId; });
+	return (await readIdentities()).find((entry) => { return entry.id === peerId; })?.sentKeys === fingerprint(own);
 };
 
 const sync = async () => {
@@ -285,11 +286,7 @@ const exchange = async (peerId, payload) => {
 	try {
 		return await exclusive(async () => {
 			const own = await ensureLocal();
-			await storeIdentity(peerId, identity.publicKey, identity.hostKey);
-			if (own) {
-				exchanged.set(peerId, fingerprint(own));
-			}
-
+			await storeIdentity(peerId, identity.publicKey, identity.hostKey, (own ? fingerprint(own) : null));
 			await writeAccess();
 			log.info(`Received backup keys from ${peerId} and sent this node's keys back.`);
 			return own;
@@ -332,12 +329,8 @@ const register = (module) => {
 	module.eventEmitter.on('host:discovery:updated', async (nodes) => {
 		const visible = new Set((nodes || []).map((node) => { return node.id; }));
 		const { peers } = await DataService.getConfiguration();
-		(peers || []).forEach((peer) => {
-			if (!visible.has(peer.id)) {
-				exchanged.delete(peer.id);
-			}
-		});
-		if ((peers || []).some((peer) => { return visible.has(peer.id) && !exchanged.has(peer.id); })) {
+		const identities = await readIdentities();
+		if ((peers || []).some((peer) => { return visible.has(peer.id) && !identities.find((entry) => { return entry.id === peer.id; })?.sentKeys; })) {
 			sync();
 		}
 	});
