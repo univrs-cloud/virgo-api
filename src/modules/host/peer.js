@@ -38,8 +38,8 @@ const PEER_ROUTE_PREFIX = 'peer.';
 const PIHOLE_DNSMASQ_PATH = `${APPS_DIR}/pihole/dnsmasq.d`;
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
-const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'replication:pull', 'replication:status', 'replication:summary', 'cluster:state:pull', 'cluster:state:changed', 'cluster:settings:asset', 'external:link', 'external:forget'];
-const ROUTINE_EVENTS = ['peer:list', 'cluster:state:pull', 'cluster:state:changed', 'cluster:state:version', 'shortcuts:icon', 'cluster:settings:asset', 'replication:status', 'replication:summary', 'replication:pull'];
+const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'replication:pull', 'replication:held', 'replication:status', 'replication:summary', 'cluster:state:pull', 'cluster:state:changed', 'cluster:settings:asset', 'external:link', 'external:forget'];
+const ROUTINE_EVENTS = ['peer:list', 'cluster:state:pull', 'cluster:state:changed', 'cluster:state:version', 'shortcuts:icon', 'cluster:settings:asset', 'replication:status', 'replication:summary', 'replication:pull', 'replication:held'];
 const SSH_PORT = 22;
 const REACH_TIMEOUT_MS = 5000;
 const EXTERNAL_REQUEST_TTL_MS = 5 * 60 * 1000;
@@ -922,6 +922,16 @@ const attachNamespace = () => {
 			}
 
 			const answer = (await hostModule?.getPlugin('replication')?.pull(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not start the replication.' };
+			respond({ ...answer, clock: await loadClock() });
+		});
+		handle('replication:held', async (payload, respond) => {
+			const sender = connection.identity.peer;
+			if (connection.identity.external && sender.role !== 'source') {
+				respond({ status: 'failed', message: 'Not authorised.' });
+				return;
+			}
+
+			const answer = (await hostModule?.getPlugin('replication')?.held(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not read the replicated data.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('replication:status', async (payload, respond) => {

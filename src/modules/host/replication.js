@@ -315,7 +315,7 @@ const check = async () => {
 					continue;
 				}
 
-				if (newest.createdAt <= target.enabledAt) {
+				if (!record && newest.createdAt <= target.enabledAt) {
 					transfers.set(key, { state: 'pending', updatedAt: now });
 					continue;
 				}
@@ -332,6 +332,18 @@ const check = async () => {
 		log.warn('Could not check replication:', error);
 	} finally {
 		checking = false;
+	}
+};
+
+const restoreRecord = async (dataset, node) => {
+	try {
+		const { lastSnapshot, oldestSnapshotAt } = await hostModule.getPlugin('peer').call(node.id, 'replication:held', { dataset });
+		const snapshot = (await readSnapshots(dataset)).find((entry) => { return entry.name === lastSnapshot; });
+		if (snapshot) {
+			await saveRecord({ dataset, nodeId: node.id, lastSucceededAt: snapshot.createdAt, lastSnapshot, oldestSnapshotAt: (Number(oldestSnapshotAt) || null) });
+		}
+	} catch (error) {
+		log.warn(`Could not ask ${node.name || node.address} what it already holds of ${dataset}:`, error);
 	}
 };
 
@@ -356,6 +368,10 @@ const toggleReplication = async (job, module) => {
 	const targets = (await readTargets()).filter((target) => { return keyOf(target.dataset, target.nodeId) !== keyOf(dataset, nodeId); });
 	if (!await DataService.setConfiguration('replicationTargets', (isEnabled ? [...targets, { dataset, nodeId, enabledAt: Date.now() }] : targets))) {
 		throw new Error('The change could not be saved. Try again.');
+	}
+
+	if (isEnabled && !(await readRecords()).some((record) => { return keyOf(record.dataset, record.nodeId) === keyOf(dataset, nodeId); })) {
+		await restoreRecord(dataset, node);
 	}
 
 	transfers.delete(keyOf(dataset, nodeId));
@@ -514,6 +530,21 @@ const pull = async (peer, isExternal, payload) => {
 	return { status: 'ok' };
 };
 
+const held = async (peer, isExternal, payload) => {
+	const dataset = payload?.dataset;
+	if (!isReplicableDataset(dataset)) {
+		return { status: 'failed', message: 'That cannot be replicated.' };
+	}
+
+	const local = localDatasetOf(peer, isExternal, dataset);
+	if (await readProperty(local, REPLICA_PROPERTY) !== peer.id) {
+		return { status: 'ok', lastSnapshot: null, oldestSnapshotAt: null };
+	}
+
+	const snapshots = await readSnapshots(local);
+	return { status: 'ok', lastSnapshot: (snapshots.at(-1)?.name || null), oldestSnapshotAt: (snapshots[0]?.createdAt || null) };
+};
+
 const stopClusterTransfers = async () => {
 	const running = [...pulling.values()].filter((entry) => { return !entry.isExternal; });
 	for (const entry of running.filter((item) => { return item.subprocess?.pid; })) {
@@ -638,6 +669,7 @@ export default {
 	name: 'replication',
 	register,
 	pull,
+	held,
 	receiveStatus,
 	receiveSummary,
 	replicateNow,
