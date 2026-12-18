@@ -4,12 +4,12 @@ import { io } from 'socket.io-client';
 import validator from 'validator';
 import config from '../../../config.js';
 import DataService from '../../database/data_service.js';
-import * as fleetProxy from '../../utils/fleet_proxy.js';
-import * as webrtcProxy from '../../utils/webrtc_proxy.js';
-import * as fleetState from '../../utils/fleet_state.js';
-import * as email from '../../utils/email.js';
-import * as network from '../../utils/network.js';
-import { getNodeId } from '../../utils/node_id.js';
+import * as fleetProxyUtils from '../../utils/fleet_proxy.js';
+import * as webrtcProxyUtils from '../../utils/webrtc_proxy.js';
+import * as fleetStateUtils from '../../utils/fleet_state.js';
+import * as emailUtils from '../../utils/email.js';
+import * as networkUtils from '../../utils/network.js';
+import * as nodeIdUtils from '../../utils/node_id.js';
 import * as virtualIp from '../host/virtual_ip.js';
 import { createLog } from '../../utils/log.js';
 
@@ -84,7 +84,7 @@ const reportPeersToFleet = async () => {
 		return;
 	}
 
-	fleetSocket.emit('node:peers', { selfId: await getNodeId(), peers: lastPeers });
+	fleetSocket.emit('node:peers', { selfId: await nodeIdUtils.getNodeId(), peers: lastPeers });
 };
 
 const reportDomainToFleet = async () => {
@@ -178,7 +178,7 @@ const getNodeIdentifier = async () => {
 const getOwnNodeAddress = async () => {
 	try {
 		const configured = await virtualIp.readConfiguration();
-		return (await network.getOwnAddress(configured?.address || null) || '');
+		return (await networkUtils.getOwnAddress(configured?.address || null) || '');
 	} catch (error) {
 		return '';
 	}
@@ -196,8 +196,8 @@ const getNodeAddress = async (domainName = '') => {
 			return configured.address;
 		}
 
-		const device = await network.getDefaultInterfaceName();
-		const addrInfo = (await network.getAddresses()).find((item) => { return item.ifname === device; })?.addr_info || [];
+		const device = await networkUtils.getDefaultInterfaceName();
+		const addrInfo = (await networkUtils.getAddresses()).find((item) => { return item.ifname === device; })?.addr_info || [];
 		const address = addrInfo.find((info) => { return info.family === 'inet' && info.local !== configured?.address; });
 		return address?.local || '';
 	} catch (error) {
@@ -208,9 +208,9 @@ const getNodeAddress = async (domainName = '') => {
 const refreshWebrtcBindAddress = async () => {
 	try {
 		const configured = await virtualIp.readConfiguration();
-		webrtcProxy.setBindAddress(await network.getOwnAddress(configured?.address || null));
+		webrtcProxyUtils.setBindAddress(await networkUtils.getOwnAddress(configured?.address || null));
 	} catch (error) {
-		webrtcProxy.setBindAddress(null);
+		webrtcProxyUtils.setBindAddress(null);
 	}
 };
 
@@ -228,7 +228,7 @@ const resolveRegistration = async (configuration) => {
 
 const connect = async ({ token, nodeId }) => {
 	disconnect();
-	fleetState.resetRuntimeState();
+	fleetStateUtils.resetRuntimeState();
 	fleetSocket = io(`${fleetUrl}/node`, {
 		path: '/api',
 		auth: { role: 'node', secret: token },
@@ -241,11 +241,11 @@ const connect = async ({ token, nodeId }) => {
 		randomizationFactor: 0.75
 	});
 	fleetSocket.on('connect', () => {
-		fleetState.setRuntimeState({ connected: true, authFailed: false });
-		fleetProxy.attachHandlers(fleetSocket);
+		fleetStateUtils.setRuntimeState({ connected: true, authFailed: false });
+		fleetProxyUtils.attachHandlers(fleetSocket);
 		refreshWebrtcBindAddress();
-		webrtcProxy.attachWebrtcHandlers(fleetSocket, { token, nodeId });
-		fleetSocket.emit('node:capabilities', { webrtc: webrtcProxy.isSupported() });
+		webrtcProxyUtils.attachWebrtcHandlers(fleetSocket, { token, nodeId });
+		fleetSocket.emit('node:capabilities', { webrtc: webrtcProxyUtils.isSupported() });
 		broadcastConfigurationUpdate();
 		reportUpdatesToFleet();
 		reportUpdateToFleet();
@@ -270,13 +270,13 @@ const connect = async ({ token, nodeId }) => {
 		}
 	});
 	fleetSocket.on('disconnect', () => {
-		fleetState.setRuntimeState({ connected: false });
+		fleetStateUtils.setRuntimeState({ connected: false });
 		broadcastConfigurationUpdate();
 	});
 	fleetSocket.on('connect_error', (error) => {
 		log.error('Fleet connection error:', error?.message || error);
 		if (error?.message === AUTH_FAILED_ERROR) {
-			fleetState.setRuntimeState({ connected: false, authFailed: true });
+			fleetStateUtils.setRuntimeState({ connected: false, authFailed: true });
 			fleetSocket?.disconnect();
 			fleetSocket = null;
 			broadcastConfigurationUpdate();
@@ -285,12 +285,12 @@ const connect = async ({ token, nodeId }) => {
 };
 
 const disconnect = () => {
-	webrtcProxy.closeAllSessions();
+	webrtcProxyUtils.closeAllSessions();
 	if (fleetSocket) {
 		fleetSocket.disconnect();
 		fleetSocket = null;
 	}
-	fleetState.resetRuntimeState();
+	fleetStateUtils.resetRuntimeState();
 };
 
 const registerNode = ({ email, password, token, registrationToken, nodeId, name, hostname, domainName, address, nodeAddress }) => {
@@ -355,12 +355,12 @@ const registerFleet = async (job, module) => {
 	await module.updateJobProgress(job, 'Registering with fleet...');
 
 	const configuration = await DataService.getConfiguration();
-	const submittedEmail = email.normalize(config?.email);
+	const submittedEmail = emailUtils.normalize(config?.email);
 	if (!validator.isEmail(submittedEmail)) {
 		throw new Error(`'${config?.email}' is not a valid email address.`);
 	}
 
-	const registeredEmail = email.normalize(configuration?.fleet?.token ? configuration?.fleet?.email : '');
+	const registeredEmail = emailUtils.normalize(configuration?.fleet?.token ? configuration?.fleet?.email : '');
 	if (registeredEmail && registeredEmail !== submittedEmail) {
 		throw new Error('Fleet email cannot be changed');
 	}

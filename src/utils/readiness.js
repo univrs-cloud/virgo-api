@@ -1,11 +1,11 @@
-import * as setup from './setup_state.js';
-import * as authelia from './authelia.js';
+import * as setupStateUtils from './setup_state.js';
+import * as autheliaUtils from './authelia.js';
 
 const AUTHELIA_GRACE = 300000;
 const STARTED_AT = Date.now();
 
 const isStarting = async () => {
-	if (!setup.isCompleted()) {
+	if (!setupStateUtils.isCompleted()) {
 		return false;
 	}
 
@@ -13,7 +13,7 @@ const isStarting = async () => {
 		return false;
 	}
 
-	return !(await authelia.isReady());
+	return !(await autheliaUtils.isReady());
 };
 
 export {

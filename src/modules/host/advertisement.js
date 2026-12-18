@@ -7,21 +7,20 @@ import ini from 'ini';
 import pkg from '../../../package.json' with { type: 'json' };
 import config from '../../../config.js';
 import DataService from '../../database/data_service.js';
-import * as setup from '../../utils/setup_state.js';
-import { getOwnAddress, holdsAddress } from '../../utils/network.js';
-import { getNodeId } from '../../utils/node_id.js';
+import * as setupStateUtils from '../../utils/setup_state.js';
+import * as networkUtils from '../../utils/network.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as nodeIdUtils from '../../utils/node_id.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:advertisement');
 
 const SERVICE_FILE = '/etc/avahi/services/univrs.service';
-const SERVICE_TYPE = '_univrs._tcp';
 const CLUSTER_SERVICE_FILE = '/etc/avahi/services/cluster.service';
 const HOSTS_FILE = '/etc/avahi/hosts';
 const SAMBA_PORT = 445;
 const NETBIOS_UNIT = 'nmbd.service';
 const SAMBA_UNIT = 'smbd.service';
-const VIRTUAL_IP_UNIT = 'virgo-virtual-ip.service';
 const SAMBA_CONFIGURATION_FILE = '/etc/samba/smb.conf';
 const SETTLE_INTERVAL_MS = 2000;
 const SETTLE_TIMEOUT_MS = 180000;
@@ -57,14 +56,14 @@ const readIdentity = async () => {
 
 const buildRecords = async () => {
 	const records = {
-		id: await getNodeId(),
+		id: await nodeIdUtils.getNodeId(),
 		name: os.hostname(),
-		setup: (setup.isCompleted() ? 'complete' : 'incomplete'),
+		setup: (setupStateUtils.isCompleted() ? 'complete' : 'incomplete'),
 		version: pkg.version
 	};
 
 	const { virtualIp } = await DataService.getConfiguration();
-	const address = await getOwnAddress(virtualIp?.address);
+	const address = await networkUtils.getOwnAddress(virtualIp?.address);
 
 	if (address) {
 		records.address = address;
@@ -72,7 +71,7 @@ const buildRecords = async () => {
 
 	if (virtualIp?.address) {
 		records.virtualip = virtualIp.address;
-		records.holds = (await holdsAddress(virtualIp.address) ? '1' : '0');
+		records.holds = (await networkUtils.holdsAddress(virtualIp.address) ? '1' : '0');
 	}
 
 	const { domainName } = await readIdentity();
@@ -95,7 +94,7 @@ const buildDocument = (records) => {
 <service-group>
   <name replace-wildcards="yes">%h</name>
   <service>
-    <type>${SERVICE_TYPE}</type>
+    <type>${networkUtils.MDNS_SERVICE_TYPE}</type>
     <port>${config.server.port}</port>
 ${txt}
   </service>
@@ -196,7 +195,7 @@ const isSambaListening = async (address) => {
 };
 
 const isVirtualIpActivating = async () => {
-	const { stdout } = await execa('systemctl', ['is-active', VIRTUAL_IP_UNIT], { reject: false });
+	const { stdout } = await execa('systemctl', ['is-active', virtualIpUtils.VIRTUAL_IP_UNIT], { reject: false });
 	return stdout.trim().toLowerCase() === 'activating';
 };
 
@@ -229,7 +228,7 @@ const announceCluster = async () => {
 	const name = (labels.length >= 3 ? labels[0] : hostname).toLowerCase();
 	await updateSamba(name, virtualIp);
 
-	const isAnnouncing = Boolean(virtualIp?.address && await holdsAddress(virtualIp.address));
+	const isAnnouncing = Boolean(virtualIp?.address && await networkUtils.holdsAddress(virtualIp.address));
 	await setNetbios(isAnnouncing);
 	if (!isAnnouncing) {
 		sambaHeldUntil = 0;
@@ -294,7 +293,7 @@ const register = (module) => {
 	advertise();
 	advertiseWhenSettled();
 
-	setup.watchCompleted(() => {
+	setupStateUtils.watchCompleted(() => {
 		advertise();
 	});
 

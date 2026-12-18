@@ -5,9 +5,9 @@ import si from 'systeminformation';
 import camelcaseKeys from 'camelcase-keys';
 import { CronExpressionParser } from 'cron-parser';
 import DataService from '../../database/data_service.js';
-import * as certificate from '../../utils/certificate.js';
-import * as setup from '../../utils/setup_state.js';
-import { getTopologies } from '../../utils/topology.js';
+import * as certificateUtils from '../../utils/certificate.js';
+import * as setupStateUtils from '../../utils/setup_state.js';
+import * as topologyUtils from '../../utils/topology.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:polling');
@@ -480,7 +480,7 @@ const getDrives = async (module) => {
 		module.setState('drives', false);
 	}
 
-	module.setState('topologies', getTopologies(module.getState('drives') || []));
+	module.setState('topologies', topologyUtils.getTopologies(module.getState('drives') || []));
 	module.emitChanged('host:drives', module.getState('drives'));
 	module.emitChanged('host:storage:topologies', module.getState('topologies'));
 	if (addPoolActions(module)) {
@@ -619,10 +619,10 @@ const getTime = async (module) => {
 };
 
 const getCertificate = async (module) => {
-	const state = await certificate.read();
+	const state = await certificateUtils.read();
 	module.setState('certificate', state);
 	module.emitChanged('host:certificate', state);
-	if (state?.status?.toLowerCase() === 'issued' || setup.isCompleted()) {
+	if (state?.status?.toLowerCase() === 'issued' || setupStateUtils.isCompleted()) {
 		certificatePoll?.stop();
 	}
 };
@@ -633,13 +633,13 @@ const startCertificatePoll = (module) => {
 };
 
 const resumeCertificatePoll = async (module) => {
-	if (!setup.isCompleted() && await DataService.getApplication('traefik')) {
+	if (!setupStateUtils.isCompleted() && await DataService.getApplication('traefik')) {
 		startCertificatePoll(module);
 	}
 };
 
 const register = (module) => {
-	if (setup.isCompleted()) {
+	if (setupStateUtils.isCompleted()) {
 		getCertificate(module);
 	}
 	resumeCertificatePoll(module)
@@ -654,7 +654,7 @@ const register = (module) => {
 			return;
 		}
 
-		if (setup.isCompleted()) {
+		if (setupStateUtils.isCompleted()) {
 			getCertificate(module);
 			return;
 		}

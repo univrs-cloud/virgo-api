@@ -2,8 +2,8 @@ import fs from 'fs/promises';
 import * as yaml from 'js-yaml';
 import bcrypt from 'bcryptjs';
 import { generateSecret, generateURI, verifySync } from 'otplib';
-import * as traefikConfig from '../../utils/traefik_config.js';
-import * as twoFactor from '../../utils/two_factor.js';
+import * as traefikConfigUtils from '../../utils/traefik_config.js';
+import * as twoFactorUtils from '../../utils/two_factor.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user:two_factor');
@@ -42,19 +42,19 @@ const findAutheliaUser = (autheliaUsersConfig, username) => {
 
 const isEnabled = async (module, username) => {
 	const user = findAutheliaUser(await readAutheliaUsers(module), username);
-	return (user.groups || []).includes(twoFactor.TWO_FACTOR_GROUP);
+	return (user.groups || []).includes(twoFactorUtils.TWO_FACTOR_GROUP);
 };
 
 const setEnabled = async (module, username, isOn) => {
 	const autheliaUsersConfig = await readAutheliaUsers(module);
 	const user = findAutheliaUser(autheliaUsersConfig, username);
-	const groups = (user.groups || []).filter((group) => { return group !== twoFactor.TWO_FACTOR_GROUP; });
-	user.groups = (isOn ? [...groups, twoFactor.TWO_FACTOR_GROUP] : groups);
+	const groups = (user.groups || []).filter((group) => { return group !== twoFactorUtils.TWO_FACTOR_GROUP; });
+	user.groups = (isOn ? [...groups, twoFactorUtils.TWO_FACTOR_GROUP] : groups);
 	await fs.writeFile(module.autheliaUsersFile, yaml.dump(autheliaUsersConfig, { indent: 2 }), 'utf8');
 };
 
 const load = async (module) => {
-	module.setState('twoFactor', await twoFactor.summarizeRecoveryCodes());
+	module.setState('twoFactor', await twoFactorUtils.summarizeRecoveryCodes());
 	module.emitState('twoFactor');
 };
 
@@ -68,7 +68,7 @@ const begin = async (config, socket, module) => {
 	return {
 		status: 'succeeded',
 		secret,
-		otpauthUrl: generateURI({ issuer: (traefikConfig.getDomain() || ISSUER), label: socket.username, secret })
+		otpauthUrl: generateURI({ issuer: (traefikConfigUtils.getDomain() || ISSUER), label: socket.username, secret })
 	};
 };
 
@@ -78,7 +78,7 @@ const change = async (config, socket, module) => {
 		throw new Error('Password is incorrect.');
 	}
 
-	if (!(user.groups || []).includes(twoFactor.TWO_FACTOR_GROUP)) {
+	if (!(user.groups || []).includes(twoFactorUtils.TWO_FACTOR_GROUP)) {
 		throw new Error('Two-factor authentication is off.');
 	}
 
@@ -87,7 +87,7 @@ const change = async (config, socket, module) => {
 	return {
 		status: 'succeeded',
 		secret,
-		otpauthUrl: generateURI({ issuer: (traefikConfig.getDomain() || ISSUER), label: socket.username, secret })
+		otpauthUrl: generateURI({ issuer: (traefikConfigUtils.getDomain() || ISSUER), label: socket.username, secret })
 	};
 };
 
@@ -103,14 +103,14 @@ const confirm = async (config, socket, module) => {
 	}
 
 	try {
-		await twoFactor.saveSecret(socket.username, pending.secret);
+		await twoFactorUtils.saveSecret(socket.username, pending.secret);
 	} catch (error) {
 		log.error(`Could not save the authenticator app of ${socket.username}:`, error);
 		throw new Error(UNAVAILABLE);
 	}
 
 	pendingSecrets.delete(keyOf(socket.username));
-	const recoveryCodes = await twoFactor.createRecoveryCodes(socket.username);
+	const recoveryCodes = await twoFactorUtils.createRecoveryCodes(socket.username);
 	await setEnabled(module, socket.username, true);
 	module.eventEmitter.emit('users:updated');
 	await load(module);
@@ -124,9 +124,9 @@ const disable = async (config, socket, module) => {
 	}
 
 	await setEnabled(module, socket.username, false);
-	await twoFactor.removeRecoveryCodes(socket.username);
+	await twoFactorUtils.removeRecoveryCodes(socket.username);
 	try {
-		await twoFactor.deleteSecret(socket.username);
+		await twoFactorUtils.deleteSecret(socket.username);
 	} catch (error) {
 		log.error(`Could not remove the authenticator app of ${socket.username}:`, error);
 	}
@@ -142,7 +142,7 @@ const regenerateRecoveryCodes = async (config, socket, module) => {
 
 	let secret = null;
 	try {
-		secret = await twoFactor.readSecret(socket.username);
+		secret = await twoFactorUtils.readSecret(socket.username);
 	} catch (error) {
 		log.error(`Could not read the authenticator app of ${socket.username}:`, error);
 		throw new Error(UNAVAILABLE);
@@ -152,7 +152,7 @@ const regenerateRecoveryCodes = async (config, socket, module) => {
 		throw new Error(INVALID_CODE);
 	}
 
-	const recoveryCodes = await twoFactor.createRecoveryCodes(socket.username);
+	const recoveryCodes = await twoFactorUtils.createRecoveryCodes(socket.username);
 	await load(module);
 	module.eventEmitter.emit('users:updated');
 	return { status: 'succeeded', recoveryCodes };
@@ -161,9 +161,9 @@ const regenerateRecoveryCodes = async (config, socket, module) => {
 const forget = async (module, username) => {
 	pendingSecrets.delete(keyOf(username));
 	try {
-		await twoFactor.removeRecoveryCodes(username);
+		await twoFactorUtils.removeRecoveryCodes(username);
 		await load(module);
-		await twoFactor.deleteSecret(username);
+		await twoFactorUtils.deleteSecret(username);
 	} catch (error) {}
 };
 

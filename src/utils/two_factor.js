@@ -4,13 +4,13 @@ import path from 'path';
 import { execa } from 'execa';
 import bcrypt from 'bcryptjs';
 import docker from './docker_client.js';
-import { writeFileAtomic } from './atomic_file.js';
-import { NODE_CONFIG_DIR } from './pool.js';
+import * as atomicFileUtils from './atomic_file.js';
+import * as poolUtils from './pool.js';
 
 const TWO_FACTOR_GROUP = 'two-factor';
 const AUTHELIA_LABELS = ['com.docker.compose.project=authelia', 'com.docker.compose.service=authelia'];
 const AUTHELIA_USER = '1000:100';
-const RECOVERY_CODES_PATH = path.join(NODE_CONFIG_DIR, 'recovery_codes.json');
+const RECOVERY_CODES_PATH = path.join(poolUtils.NODE_CONFIG_DIR, 'recovery_codes.json');
 const RECOVERY_CODE_COUNT = 10;
 const RECOVERY_CODE_COST = 10;
 const URI_PREFIX = 'otpauth://';
@@ -63,7 +63,7 @@ const readRecoveryCodes = async () => {
 };
 
 const writeRecoveryCodes = async (records) => {
-	await writeFileAtomic(RECOVERY_CODES_PATH, `${JSON.stringify(records, null, '\t')}\n`);
+	await atomicFileUtils.writeFileAtomic(RECOVERY_CODES_PATH, `${JSON.stringify(records, null, '\t')}\n`);
 };
 
 const createRecoveryCodes = async (username) => {
@@ -125,6 +125,7 @@ const summarizeRecoveryCodes = async () => {
 
 export {
 	TWO_FACTOR_GROUP,
+	RECOVERY_CODES_PATH,
 	saveSecret,
 	deleteSecret,
 	readSecret,

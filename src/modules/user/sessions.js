@@ -1,4 +1,4 @@
-import * as sessions from '../../utils/sessions.js';
+import * as sessionsUtils from '../../utils/sessions.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user:sessions');
@@ -8,27 +8,27 @@ const isSameUser = (first, second) => {
 };
 
 const load = async (module) => {
-	module.setState('sessions', await sessions.list());
+	module.setState('sessions', await sessionsUtils.list());
 	module.emitState('sessions');
 };
 
 const endUserSessions = async (username) => {
 	try {
-		const userSessions = (await sessions.list()).filter((session) => { return isSameUser(session.username, username); });
-		await sessions.end(userSessions.map((session) => { return session.hash; }));
+		const userSessions = (await sessionsUtils.list()).filter((session) => { return isSameUser(session.username, username); });
+		await sessionsUtils.end(userSessions.map((session) => { return session.hash; }));
 	} catch (error) {
 		log.error(`Error ending the sessions of ${username}:`, error);
 	}
 };
 
 const refresh = async (config, socket, module) => {
-	await sessions.reconcile();
+	await sessionsUtils.reconcile();
 	await load(module);
 	return { status: 'succeeded' };
 };
 
 const revoke = async (config, socket) => {
-	const session = (await sessions.list()).find((session) => { return session.id === Number(config?.id); });
+	const session = (await sessionsUtils.list()).find((session) => { return session.id === Number(config?.id); });
 	if (!session || (!socket.isAdmin && !isSameUser(session.username, socket.username))) {
 		throw new Error('Session not found.');
 	}
@@ -37,7 +37,7 @@ const revoke = async (config, socket) => {
 		throw new Error('This is the session you are using.');
 	}
 
-	await sessions.end([session.hash]);
+	await sessionsUtils.end([session.hash]);
 	return { status: 'succeeded' };
 };
 
@@ -47,10 +47,10 @@ const revokeAll = async (config, socket) => {
 		throw new Error('Unauthorized');
 	}
 
-	const userSessions = (await sessions.list()).filter((session) => {
+	const userSessions = (await sessionsUtils.list()).filter((session) => {
 		return isSameUser(session.username, username) && session.hash !== socket.data.sessionHash;
 	});
-	await sessions.end(userSessions.map((session) => { return session.hash; }));
+	await sessionsUtils.end(userSessions.map((session) => { return session.hash; }));
 	return { status: 'succeeded', count: userSessions.length };
 };
 

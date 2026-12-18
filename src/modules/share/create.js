@@ -2,10 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import ini from 'ini';
 import { execa } from 'execa';
-import * as sanoid from '../../utils/sanoid.js';
-import { FOLDERS_DIR } from '../../utils/pool.js';
-import { NEXTCLOUD_DATA_DIR } from '../../utils/nextcloud.js';
-import { OWNER_NAME, OWNER_GROUP } from '../../utils/owner.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as poolUtils from '../../utils/pool.js';
+import * as nextcloudUtils from '../../utils/nextcloud.js';
+import * as ownerUtils from '../../utils/owner.js';
 
 const slug = (comment) => {
 	return (comment || '').toLowerCase().trim().replace(/\s+/g, '_');
@@ -30,16 +30,16 @@ const createFolder = async (job, module) => {
 		if (datasetExists !== 0) {
 			await execa('zfs', ['create', '-o', `refquota=${refquota}`, dataset]);
 		}
-		sharePath = `${FOLDERS_DIR}/${slug(comment)}`;
+		sharePath = `${poolUtils.FOLDERS_DIR}/${slug(comment)}`;
 		if (snapshots === false) {
 			try {
-				await sanoid.setMode(dataset, 'disabled');
+				await sanoidUtils.setMode(dataset, 'disabled');
 			} catch (error) {
 				snapshotsError = `its snapshots could not be disabled: ${error.message}`;
 			}
 		} else if (snapshotRule) {
 			try {
-				await sanoid.setRule(dataset, snapshotRule);
+				await sanoidUtils.setRule(dataset, snapshotRule);
 			} catch (error) {
 				snapshotsError = `its snapshot rule could not be set: ${error.message}`;
 			}
@@ -69,8 +69,8 @@ const createFolder = async (job, module) => {
 		'guest ok': (validUsers.length === 0 ? 'yes' : 'no'),
 		'create mask': '0775',
 		'directory mask': '0755',
-		'force user': (nextcloudPath ? OWNER_NAME : 'root'),
-		...(nextcloudPath ? { 'force group': OWNER_GROUP } : {}),
+		'force user': (nextcloudPath ? ownerUtils.OWNER_USERNAME : 'root'),
+		...(nextcloudPath ? { 'force group': ownerUtils.OWNER_GROUP } : {}),
 		'valid users': validUsers.join(' ')
 	};
 	const dir = path.dirname(module.foldersConf);
@@ -90,7 +90,7 @@ const createFolder = async (job, module) => {
 	return `Folder ${comment} created.`;
 
 	function isNextcloudCustomPath(pathToCheck) {
-		return typeof pathToCheck === 'string' && pathToCheck.startsWith(`${NEXTCLOUD_DATA_DIR}/`);
+		return typeof pathToCheck === 'string' && pathToCheck.startsWith(`${nextcloudUtils.NEXTCLOUD_DATA_DIR}/`);
 	}
 };
 

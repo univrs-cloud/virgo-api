@@ -26,9 +26,10 @@ import * as database from './db.js';
 
 const TEMP_PREFIX = 'virgo-zfs-diff-';
 const TEMP_PATTERN = /^virgo-zfs-diff-(\d+)-\d+\.tsv$/;
-const activeTempFiles = new Set();
+
 let tempSeq = 0;
 let exitHandlersInstalled = false;
+const activeTempFiles = new Set();
 
 function installExitHandlers() {
 	if (exitHandlersInstalled) {

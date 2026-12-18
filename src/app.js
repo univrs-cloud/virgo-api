@@ -6,7 +6,7 @@ import controllers from './controllers/index.js';
 import error404Handler from './middleware/error_404_handler.js';
 import errorHandler from './middleware/error_handler.js';
 import frameAncestorsHandler from './middleware/frame_ancestors_handler.js';
-import * as trustedProxy from './utils/trusted_proxy.js';
+import * as trustedProxyUtils from './utils/trusted_proxy.js';
 import { relayAcmeChallenge } from './modules/configuration/fleet.js';
 
 function createApp() {
@@ -15,7 +15,7 @@ function createApp() {
 	// Only the proxy in front of us may claim who the client is. Trusting the whole chain would take a
 	// forwarding header the browser wrote itself, and that address is what Authelia rate limits by and
 	// what its network rules match.
-	app.set('trust proxy', (address) => { return trustedProxy.isFromTrustedProxy(address); });
+	app.set('trust proxy', (address) => { return trustedProxyUtils.isFromTrustedProxy(address); });
 	app.use(compression({
 		filter: (request, response) => {
 			return response.getHeader('Content-Encoding') ? false : compression.filter(request, response);

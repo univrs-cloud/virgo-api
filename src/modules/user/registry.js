@@ -4,26 +4,25 @@ import path from 'path';
 import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import * as twoFactor from '../../utils/two_factor.js';
-import { writeFileAtomic } from '../../utils/atomic_file.js';
-import { POOL_NAME, NODE_CONFIG_DIR, RECEIVED_SETTINGS_DIR } from '../../utils/pool.js';
-import { OWNER_UID } from '../../utils/owner.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as twoFactorUtils from '../../utils/two_factor.js';
+import * as atomicFileUtils from '../../utils/atomic_file.js';
+import * as poolUtils from '../../utils/pool.js';
+import * as ownerUtils from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user:registry');
 
 const linuxUser = linuxSysUser.promise();
-const USERS_PATH = path.join(NODE_CONFIG_DIR, 'users.json');
-const RECEIVED_USERS_PATH = path.join(RECEIVED_SETTINGS_DIR, 'users.json');
-const RECOVERY_CODES_PATH = path.join(NODE_CONFIG_DIR, 'recovery_codes.json');
+const USERS_PATH = path.join(poolUtils.NODE_CONFIG_DIR, 'users.json');
+const RECEIVED_USERS_PATH = path.join(poolUtils.RECEIVED_SETTINGS_DIR, 'users.json');
 const SHADOW_PATH = '/etc/shadow';
 const MAX_UID = 10000;
 const SAMBA_PASSWORD_PATTERN = /^[0-9a-f]{32}$/i;
 const NOLOGIN_SHELL = '/usr/sbin/nologin';
 
 const poolExists = async () => {
-	const { exitCode } = await execa('zpool', ['list', '-j', '-o', 'name', POOL_NAME], { reject: false });
+	const { exitCode } = await execa('zpool', ['list', '-j', '-o', 'name', poolUtils.POOL_NAME], { reject: false });
 	return exitCode === 0;
 };
 
@@ -53,13 +52,13 @@ const readSambaUsers = async () => {
 
 const readLinuxUsers = async () => {
 	return (await linuxUser.getUsers()).filter((user) => {
-		return user.uid > OWNER_UID && user.uid <= MAX_UID;
+		return user.uid > ownerUtils.OWNER_UID && user.uid <= MAX_UID;
 	});
 };
 
 const readRecoveryCodes = async () => {
 	try {
-		const records = JSON.parse(await fs.readFile(RECOVERY_CODES_PATH, 'utf8'));
+		const records = JSON.parse(await fs.readFile(twoFactorUtils.RECOVERY_CODES_PATH, 'utf8'));
 		return ((records && typeof records === 'object' && !Array.isArray(records)) ? records : {});
 	} catch (error) {
 		return {};
@@ -71,7 +70,7 @@ const readTwoFactor = async (usernames) => {
 	try {
 		const settings = {};
 		for (const username of usernames) {
-			settings[username] = { secret: await twoFactor.readSecret(username), recoveryCodes: (recoveryCodes[username.toLowerCase()] ?? null) };
+			settings[username] = { secret: await twoFactorUtils.readSecret(username), recoveryCodes: (recoveryCodes[username.toLowerCase()] ?? null) };
 		}
 
 		return settings;
@@ -111,7 +110,7 @@ const buildUserRecords = async (module) => {
 };
 
 const writeUsersFile = async (module) => {
-	await writeFileAtomic(USERS_PATH, `${JSON.stringify(await buildUserRecords(module), null, '\t')}\n`);
+	await atomicFileUtils.writeFileAtomic(USERS_PATH, `${JSON.stringify(await buildUserRecords(module), null, '\t')}\n`);
 };
 
 const updateUsersFile = async (module) => {
@@ -138,7 +137,7 @@ const readUsersFile = async () => {
 
 const restoreUser = async (record, linuxUsers) => {
 	const uid = Number(record?.uid);
-	if (!record?.username || !Number.isInteger(uid) || uid <= OWNER_UID || uid > MAX_UID) {
+	if (!record?.username || !Number.isInteger(uid) || uid <= ownerUtils.OWNER_UID || uid > MAX_UID) {
 		return false;
 	}
 
@@ -168,7 +167,7 @@ const restoreUser = async (record, linuxUsers) => {
 
 const restoreUsers = async (module) => {
 	const records = await readUsersFile();
-	if (!records.length || !await holdsVirtualIp()) {
+	if (!records.length || !await virtualIpUtils.holdsVirtualIp()) {
 		return;
 	}
 
@@ -220,7 +219,7 @@ const importUser = async (record, linuxUsers, sambaUsers) => {
 		await execa('usermod', ['--comment', record.linux?.fullname ?? '', ...passwordArguments, existing.username]);
 	} else {
 		const uid = Number(record.uid);
-		const isUidFree = (Number.isInteger(uid) && uid > OWNER_UID && uid <= MAX_UID && !linuxUsers.some((user) => { return user.uid === uid; }));
+		const isUidFree = (Number.isInteger(uid) && uid > ownerUtils.OWNER_UID && uid <= MAX_UID && !linuxUsers.some((user) => { return user.uid === uid; }));
 		await execa('useradd', ['--no-create-home', '--shell', NOLOGIN_SHELL, ...(isUidFree ? ['--uid', String(uid)] : []), '--comment', record.linux?.fullname ?? '', ...passwordArguments, record.username]);
 	}
 
@@ -234,7 +233,7 @@ const removeUser = async (username) => {
 
 const writeAutheliaUsers = async (module, records) => {
 	const content = (yaml.load(await fs.readFile(module.autheliaUsersFile, 'utf8')) || {});
-	const owner = (await linuxUser.getUsers()).find((user) => { return user.uid === OWNER_UID; });
+	const owner = (await linuxUser.getUsers()).find((user) => { return user.uid === ownerUtils.OWNER_UID; });
 	const users = Object.fromEntries(Object.entries(content.users || {}).filter(([username]) => { return username === owner?.username; }));
 	for (const record of records.filter((entry) => { return entry.authelia; })) {
 		users[record.username] = {
@@ -261,9 +260,9 @@ const importTwoFactor = async (records) => {
 	for (const record of known) {
 		try {
 			if (record.twoFactor?.secret) {
-				await twoFactor.saveSecret(record.username, record.twoFactor.secret);
+				await twoFactorUtils.saveSecret(record.username, record.twoFactor.secret);
 			} else {
-				await twoFactor.deleteSecret(record.username);
+				await twoFactorUtils.deleteSecret(record.username);
 			}
 		} catch (error) {
 			log.warn(`Could not set the two-factor secret of ${record.username}:`, error);
@@ -274,7 +273,7 @@ const importTwoFactor = async (records) => {
 		}
 	}
 
-	await writeFileAtomic(RECOVERY_CODES_PATH, `${JSON.stringify(recoveryCodes, null, '\t')}\n`);
+	await atomicFileUtils.writeFileAtomic(twoFactorUtils.RECOVERY_CODES_PATH, `${JSON.stringify(recoveryCodes, null, '\t')}\n`);
 };
 
 const importReceivedUsers = async (module) => {
@@ -330,7 +329,7 @@ const queueImport = (module) => {
 };
 
 const followVirtualIp = async (module) => {
-	const holds = await holdsVirtualIp();
+	const holds = await virtualIpUtils.holdsVirtualIp();
 	if (holds && isHolder === false) {
 		await queueImport(module);
 	}
@@ -349,11 +348,11 @@ const register = (module) => {
 		followVirtualIp(module);
 	});
 	module.eventEmitter.on('cluster:state:adopted', async () => {
-		if (await holdsVirtualIp()) {
+		if (await virtualIpUtils.holdsVirtualIp()) {
 			queueImport(module);
 		}
 	});
-	holdsVirtualIp().then((holds) => { isHolder = holds; });
+	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
 	updateUsersFile(module);
 };
 

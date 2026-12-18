@@ -5,7 +5,8 @@ import si from 'systeminformation';
 import camelcaseKeys from 'camelcase-keys';
 import pkg from '../../../package.json' with { type: 'json' };
 import BaseModule from '../base.js';
-import * as setup from '../../utils/setup_state.js';
+import * as setupStateUtils from '../../utils/setup_state.js';
+import * as networkUtils from '../../utils/network.js';
 import * as virtualIp from './virtual_ip.js';
 import { createLog } from '../../utils/log.js';
 
@@ -495,7 +496,7 @@ class HostModule extends BaseModule {
 	}
 
 	#loadSetupCompleted() {
-		this.setState('setupCompleted', setup.isCompleted());
+		this.setState('setupCompleted', setupStateUtils.isCompleted());
 	}
 
 	async #loadUpdate() {
@@ -567,14 +568,14 @@ class HostModule extends BaseModule {
 	async #getInterfaceSpeed(ifname) {
 		try {
 			let targetInterface = ifname;
-			const bondingPath = `/sys/class/net/${ifname}/bonding/active_slave`;
+			const bondingPath = `${networkUtils.SYS_CLASS_NET}/${ifname}/bonding/active_slave`;
 			if (fsSync.existsSync(bondingPath)) { // Check if it's a bond interface
 				const activeSlave = await fs.readFile(bondingPath, 'utf8');
 				if (activeSlave.trim()) {
 					targetInterface = activeSlave.trim();
 				}
 			}
-			const speed = await fs.readFile(`/sys/class/net/${targetInterface}/speed`, 'utf8');
+			const speed = await fs.readFile(`${networkUtils.SYS_CLASS_NET}/${targetInterface}/speed`, 'utf8');
 			const speedValue = parseInt(speed.trim(), 10);
 			return (isNaN(speedValue) || speedValue < 0) ? 0 : speedValue;
 		} catch {

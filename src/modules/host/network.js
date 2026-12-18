@@ -4,12 +4,11 @@ import validator from 'validator';
 import appConfig from '../../../config.js';
 import DataService from '../../database/data_service.js';
 import { checkDomainAvailability } from '../configuration/fleet.js';
-import { BOND_NAME, getPhysicalInterfaceNames, getDefaultInterfaceName, isAddressInUse } from '../../utils/network.js';
-import * as setup from '../../utils/setup_state.js';
+import * as networkUtils from '../../utils/network.js';
+import * as setupStateUtils from '../../utils/setup_state.js';
 import * as discovery from './discovery.js';
 
 const DEFAULT_DNS_SERVER = '1.1.1.1';
-const HOSTNAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 const FLEET_ZONE = appConfig.fleet.zone;
 const RESERVED_CLUSTER_NAMES = new Set([
 	'fleet', 'apps', 'packages', 'www', 'api', 'auth', 'admin', 'mail', 'smtp', 'imap',
@@ -21,7 +20,7 @@ const RESERVED_NODE_NAMES = new Set([
 ]);
 const FALLBACK_INTERFACES = ['eth0', 'eth1'];
 const BOND_SLAVE_LIMIT = 2;
-const BOND_SLAVES_PATH = `/sys/class/net/${BOND_NAME}/bonding/slaves`;
+const BOND_SLAVES_PATH = `${networkUtils.SYS_CLASS_NET}/${networkUtils.BOND_NAME}/bonding/slaves`;
 const WAIT_DEVICE_TIMEOUT = '10000';
 
 // Bringing the connection back up drops the browser watching this job, and a job that finishes while
@@ -67,7 +66,7 @@ const getConnectionProperty = async (connectionName, property) => {
 
 const getCurrentIPv4Address = async () => {
 	try {
-		const defaultDev = await getDefaultInterfaceName();
+		const defaultDev = await networkUtils.getDefaultInterfaceName();
 		if (!defaultDev) {
 			return null;
 		}
@@ -114,7 +113,7 @@ const isFleetZone = (domainName) => {
 };
 
 const assertIdentifierFormat = ({ hostname, cluster, domainName }) => {
-	if (!HOSTNAME_PATTERN.test(hostname || '')) {
+	if (!networkUtils.DNS_LABEL_PATTERN.test(hostname || '')) {
 		throw new Error(`'${hostname}' is not a valid hostname, use letters, digits and hyphens only.`);
 	}
 
@@ -122,7 +121,7 @@ const assertIdentifierFormat = ({ hostname, cluster, domainName }) => {
 		throw new Error(`'${hostname}' is used by an app, choose another hostname.`);
 	}
 
-	if (!HOSTNAME_PATTERN.test(cluster || '')) {
+	if (!networkUtils.DNS_LABEL_PATTERN.test(cluster || '')) {
 		throw new Error(`'${cluster}' is not a valid cluster name, use letters, digits and hyphens only.`);
 	}
 
@@ -163,7 +162,7 @@ const updateIdentifier = async (job, module) => {
 	const domainName = `${config.cluster}.${config.domainName}`.toLowerCase();
 	const clustered = discovery.discover().filter((node) => { return Boolean(node.cluster); });
 	const joined = (clustered.find((node) => { return node.holdsVirtualIp; }) || clustered[0]);
-	if (!setup.isCompleted() && joined && joined.cluster !== domainName) {
+	if (!setupStateUtils.isCompleted() && joined && joined.cluster !== domainName) {
 		throw new Error(`${joined.name || joined.address} is already in ${joined.cluster}. A node set up on this network joins that cluster.`);
 	}
 
@@ -172,7 +171,7 @@ const updateIdentifier = async (job, module) => {
 	const fqdn = String(system?.osInfo?.fqdn || '');
 	const currentDomainName = (fqdn.startsWith(hostPrefix) ? fqdn.slice(hostPrefix.length).toLowerCase() : '');
 	const hasPeers = Boolean(((await DataService.getConfiguration()).peers || []).length);
-	if (setup.isCompleted() && hasPeers && currentDomainName.split('.').length >= 3 && currentDomainName !== domainName) {
+	if (setupStateUtils.isCompleted() && hasPeers && currentDomainName.split('.').length >= 3 && currentDomainName !== domainName) {
 		throw new Error(`This node has adopted nodes in ${currentDomainName}. Remove them to change the cluster.`);
 	}
 
@@ -208,12 +207,12 @@ const normalizeDnsServers = (dnsServers) => {
 };
 
 const getBondInterfaces = async () => {
-	const interfaces = await getPhysicalInterfaceNames();
+	const interfaces = await networkUtils.getPhysicalInterfaceNames();
 	return (interfaces.length > 0 ? interfaces : FALLBACK_INTERFACES).slice(0, BOND_SLAVE_LIMIT);
 };
 
 const getConfiguredBondPrimary = async () => {
-	const bondOptions = await getConnectionProperty(BOND_NAME, 'bond.options');
+	const bondOptions = await getConnectionProperty(networkUtils.BOND_NAME, 'bond.options');
 	const option = (bondOptions || '').split(',').map((option) => { return option.trim(); }).find((option) => { return option.startsWith('primary='); });
 	return option ? option.slice('primary='.length) : null;
 };
@@ -224,7 +223,7 @@ const getBondPrimary = async (interfaces) => {
 		return configured;
 	}
 
-	const defaultInterface = await getDefaultInterfaceName();
+	const defaultInterface = await networkUtils.getDefaultInterfaceName();
 	if (defaultInterface && interfaces.includes(defaultInterface)) {
 		return defaultInterface;
 	}
@@ -237,17 +236,17 @@ const getBondOptions = (primaryInterface) => {
 };
 
 const createBondConnection = async (primaryInterface) => {
-	await execa('nmcli', ['connection', 'add', 'type', 'bond', 'con-name', BOND_NAME, 'ifname', BOND_NAME, 'bond.options', getBondOptions(primaryInterface)]);
+	await execa('nmcli', ['connection', 'add', 'type', 'bond', 'con-name', networkUtils.BOND_NAME, 'ifname', networkUtils.BOND_NAME, 'bond.options', getBondOptions(primaryInterface)]);
 };
 
 const updateBondConnection = async (config, primaryInterface) => {
-	await execa('nmcli', ['connection', 'modify', BOND_NAME, 'bond.options', getBondOptions(primaryInterface)]);
-	const args = ['connection', 'modify', BOND_NAME, 'connection.autoconnect-slaves', 'yes', 'ipv4.method', config.method, 'ipv6.method', 'disabled'];
+	await execa('nmcli', ['connection', 'modify', networkUtils.BOND_NAME, 'bond.options', getBondOptions(primaryInterface)]);
+	const args = ['connection', 'modify', networkUtils.BOND_NAME, 'connection.autoconnect-slaves', 'yes', 'ipv4.method', config.method, 'ipv6.method', 'disabled'];
 	if (config.method === 'manual') {
 		const dnsServers = normalizeDnsServers(config.dnsServers);
 		args.push('ipv4.addresses', `${config.ipAddress}/${config.netmask}`);
 		args.push('ipv4.gateway', config.gateway);
-		args.push('ipv4.dns', dnsServers.length > 0 ? dnsServers.join(',') : (await getConnectionProperty(BOND_NAME, 'ipv4.dns') || DEFAULT_DNS_SERVER));
+		args.push('ipv4.dns', dnsServers.length > 0 ? dnsServers.join(',') : (await getConnectionProperty(networkUtils.BOND_NAME, 'ipv4.dns') || DEFAULT_DNS_SERVER));
 		args.push('ipv4.ignore-auto-dns', 'yes');
 	} else {
 		args.push('ipv4.addresses', '');
@@ -270,16 +269,16 @@ const getBondSlaveNames = async () => {
 const getBondSlaveConnectionNames = async () => {
 	try {
 		const { stdout } = await execa('nmcli', ['-g', 'NAME', 'connection', 'show']);
-		return stdout.trim().split('\n').filter(Boolean).filter((name) => { return name.startsWith(`${BOND_NAME}-`); });
+		return stdout.trim().split('\n').filter(Boolean).filter((name) => { return name.startsWith(`${networkUtils.BOND_NAME}-`); });
 	} catch (error) {
 		return [];
 	}
 };
 
 const addBondSlave = async (interfaceName) => {
-	const slaveName = `${BOND_NAME}-${interfaceName}`;
+	const slaveName = `${networkUtils.BOND_NAME}-${interfaceName}`;
 	if (!await connectionExists(slaveName)) {
-		await execa('nmcli', ['connection', 'add', 'type', 'ethernet', 'con-name', slaveName, 'ifname', interfaceName, 'master', BOND_NAME]);
+		await execa('nmcli', ['connection', 'add', 'type', 'ethernet', 'con-name', slaveName, 'ifname', interfaceName, 'master', networkUtils.BOND_NAME]);
 	}
 
 	await execa('nmcli', ['connection', 'modify', slaveName, 'connection.wait-device-timeout', WAIT_DEVICE_TIMEOUT]);
@@ -293,7 +292,7 @@ const updateInterface = async (job, module) => {
 	// new configuration comes up, with no way left to reach it and undo.
 	if (config.method === 'manual' && config.ipAddress !== await getCurrentIPv4Address()) {
 		await module.updateJobProgress(job, `Checking ${config.ipAddress}...`);
-		const addressInUse = await isAddressInUse(config.ipAddress);
+		const addressInUse = await networkUtils.isAddressInUse(config.ipAddress);
 		if (addressInUse === true) {
 			throw new Error(`${config.ipAddress} is already in use on the network.`);
 		}
@@ -315,8 +314,8 @@ const updateInterface = async (job, module) => {
 
 	const staleSlaveNames = await getBondSlaveNames();
 	if (staleSlaveNames && staleSlaveNames.length === 0) {
-		const names = [BOND_NAME, ...await getBondSlaveConnectionNames()].join(' ');
-		throw new Error(`${BOND_NAME} exists with no ports. Delete it and retry: nmcli connection delete ${names}`);
+		const names = [networkUtils.BOND_NAME, ...await getBondSlaveConnectionNames()].join(' ');
+		throw new Error(`${networkUtils.BOND_NAME} exists with no ports. Delete it and retry: nmcli connection delete ${names}`);
 	}
 
 	await module.updateJobProgress(job, `Network interface updating...`);
@@ -330,18 +329,18 @@ const updateInterface = async (job, module) => {
 		let dnsSearch = null;
 		let dns = null;
 		const primaryConnectionName = connectionNames.get(primaryInterface);
-		if (primaryConnectionName && !primaryConnectionName.startsWith(`${BOND_NAME}-`)) {
+		if (primaryConnectionName && !primaryConnectionName.startsWith(`${networkUtils.BOND_NAME}-`)) {
 			dnsSearch = await getConnectionProperty(primaryConnectionName, 'ipv4.dns-search');
 			dns = await getConnectionProperty(primaryConnectionName, 'ipv4.dns');
 		}
-		if (!await connectionExists(BOND_NAME)) {
+		if (!await connectionExists(networkUtils.BOND_NAME)) {
 			await createBondConnection(primaryInterface);
 		}
-		if (dnsSearch && !await getConnectionProperty(BOND_NAME, 'ipv4.dns-search')) {
-			await execa('nmcli', ['connection', 'modify', BOND_NAME, 'ipv4.dns-search', dnsSearch]);
+		if (dnsSearch && !await getConnectionProperty(networkUtils.BOND_NAME, 'ipv4.dns-search')) {
+			await execa('nmcli', ['connection', 'modify', networkUtils.BOND_NAME, 'ipv4.dns-search', dnsSearch]);
 		}
-		if (dns && !await getConnectionProperty(BOND_NAME, 'ipv4.dns')) {
-			await execa('nmcli', ['connection', 'modify', BOND_NAME, 'ipv4.dns', dns]);
+		if (dns && !await getConnectionProperty(networkUtils.BOND_NAME, 'ipv4.dns')) {
+			await execa('nmcli', ['connection', 'modify', networkUtils.BOND_NAME, 'ipv4.dns', dns]);
 		}
 		await updateBondConnection(config, primaryInterface);
 		const slaveConnectionNames = [];
@@ -349,12 +348,12 @@ const updateInterface = async (job, module) => {
 			slaveConnectionNames.push(await addBondSlave(interfaceName));
 		}
 		for (const connectionName of connectionNames.values()) {
-			if (connectionName && !connectionName.startsWith(`${BOND_NAME}-`)) {
+			if (connectionName && !connectionName.startsWith(`${networkUtils.BOND_NAME}-`)) {
 				await deleteConnection(connectionName);
 			}
 		}
 		await execa('nmcli', ['connection', 'reload']);
-		await execa('nmcli', ['connection', 'up', BOND_NAME]);
+		await execa('nmcli', ['connection', 'up', networkUtils.BOND_NAME]);
 		for (const slaveConnectionName of slaveConnectionNames) {
 			await execa('nmcli', ['connection', 'up', slaveConnectionName]);
 		}
@@ -370,7 +369,7 @@ const updateInterface = async (job, module) => {
 
 	const slaveNames = await getBondSlaveNames();
 	if (!slaveNames || slaveNames.length === 0) {
-		throw new Error(`Network interface was not updated. ${BOND_NAME} came up with no ports: ${interfaces.join(', ')} could not be enslaved.`);
+		throw new Error(`Network interface was not updated. ${networkUtils.BOND_NAME} came up with no ports: ${interfaces.join(', ')} could not be enslaved.`);
 	}
 
 	await virtualIp?.apply(config.virtualIp, config, module);

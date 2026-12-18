@@ -1,7 +1,7 @@
 import fs from 'fs/promises';
 import touch from 'touch';
 import FileWatcher from '../../utils/file_watcher.js';
-import * as setup from '../../utils/setup_state.js';
+import * as setupStateUtils from '../../utils/setup_state.js';
 
 let updateLogsWatcher;
 let updateProgressWatcher;
@@ -95,7 +95,7 @@ const watchUpdateLog = async (module) => {
 };
 
 const register = (module) => {
-	setup.watchCompleted((setupCompleted) => {
+	setupStateUtils.watchCompleted((setupCompleted) => {
 		module.setState('setupCompleted', setupCompleted);
 		module.nsp.emit('host:setupCompleted', module.getState('setupCompleted'));
 	});

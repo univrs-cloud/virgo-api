@@ -1,8 +1,8 @@
 import pty from 'node-pty';
 import linuxSysUser from 'linux-sys-user';
-import * as proxyCredential from '../../utils/proxy_credential.js';
-import { isLoopbackAddress } from '../../utils/private_address.js';
-import { OWNER_UID } from '../../utils/owner.js';
+import * as proxyCredentialUtils from '../../utils/proxy_credential.js';
+import * as privateAddressUtils from '../../utils/private_address.js';
+import * as ownerUtils from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:terminal');
@@ -17,7 +17,7 @@ const MAX_SIZE = 1000;
 const activeSessions = new WeakMap();
 
 const isFleetSocket = (socket) => {
-	return (isLoopbackAddress(socket.conn?.remoteAddress) && proxyCredential.matches(socket.handshake.auth?.secret));
+	return (privateAddressUtils.isLoopbackAddress(socket.conn?.remoteAddress) && proxyCredentialUtils.matches(socket.handshake.auth?.secret));
 };
 
 const hasShell = (account) => {
@@ -25,9 +25,9 @@ const hasShell = (account) => {
 };
 
 const findAccount = async (socket) => {
-	const accounts = (await linuxUser.getUsers()).filter((account) => { return account.uid >= OWNER_UID && account.uid <= 10000; });
+	const accounts = (await linuxUser.getUsers()).filter((account) => { return account.uid >= ownerUtils.OWNER_UID && account.uid <= 10000; });
 	if (isFleetSocket(socket)) {
-		return accounts.find((account) => { return account.uid === OWNER_UID; });
+		return accounts.find((account) => { return account.uid === ownerUtils.OWNER_UID; });
 	}
 
 	const username = String(socket.username ?? '').toLowerCase();

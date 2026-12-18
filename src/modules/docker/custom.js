@@ -11,11 +11,12 @@ import config from '../../../config.js';
 import docker from '../../utils/docker_client.js';
 import DataService from '../../database/data_service.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
-import * as sanoid from '../../utils/sanoid.js';
-import * as traefikConfig from '../../utils/traefik_config.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as traefikConfigUtils from '../../utils/traefik_config.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import { createLog } from '../../utils/log.js';
-import { getActivePorts } from '../../utils/port_conflicts.js';
+import * as portConflictsUtils from '../../utils/port_conflicts.js';
+import * as appsUtils from '../../utils/apps.js';
 
 const log = createLog('docker:custom');
 
@@ -30,7 +31,6 @@ const NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const IMAGE_PATTERN = /^[a-z0-9][a-z0-9._\/:@-]*$/i;
 const FOLDER_PATTERN = /^[a-z0-9._-]+(?:\/[a-z0-9._-]+)*$/i;
 const VARIABLE_PATTERN = /^[a-z_][a-z0-9_]*$/i;
-const NAME_PREFIX = 'custom-';
 const NAME_MAX_LENGTH = 63;
 const ICON_URL_PATTERN = /^https:\/\/cdn\.jsdelivr\.net\/gh\/homarr-labs\/dashboard-icons\/(svg|png)\/[a-z0-9._-]+\.(svg|png)$/i;
 
@@ -51,7 +51,7 @@ const isFleetDomain = (domain) => {
 };
 
 const getNodeDomain = () => {
-	return String(traefikConfig.getClusterDomain() ?? '').toLowerCase();
+	return String(traefikConfigUtils.getClusterDomain() ?? '').toLowerCase();
 };
 
 const isNodeDomain = (domain, nodeDomain) => {
@@ -101,7 +101,7 @@ const isFolderUsed = async (folder) => {
 };
 
 const getTakenHosts = async (module, templates, name) => {
-	const fqdn = String(traefikConfig.getDomain() ?? '').toLowerCase();
+	const fqdn = String(traefikConfigUtils.getDomain() ?? '').toLowerCase();
 	const nodeDomain = getNodeDomain();
 	const templateHosts = templates.flatMap((template) => {
 		const domain = (String(template.scope ?? '').toLowerCase() === 'node' ? fqdn : nodeDomain);
@@ -132,7 +132,7 @@ const getTakenHosts = async (module, templates, name) => {
 
 const getTakenPorts = async (name) => {
 	const containers = camelcaseKeys(await docker.listContainers({ all: true }), { deep: true });
-	return new Set([...HOST_PORTS, ...getActivePorts(containers, name)]);
+	return new Set([...HOST_PORTS, ...portConflictsUtils.getActivePorts(containers, name)]);
 };
 
 const toPort = (value, label) => {
@@ -343,7 +343,7 @@ const deploy = async (job, module, app, title) => {
 	await fs.mkdir(composeProjectDir, { recursive: true });
 	await fs.writeFile(path.join(composeProjectDir, 'docker-compose.yml'), toCompose(module, app), 'utf-8');
 	const nodeDomain = getNodeDomain();
-	const certresolver = (isFleetDomain(nodeDomain) ? '' : traefikConfig.getCertresolver());
+	const certresolver = (isFleetDomain(nodeDomain) ? '' : traefikConfigUtils.getCertresolver());
 	const variables = app.services.flatMap((service) => {
 		return service.variables.map((variable) => { return module.envLine(toEnvKey(service.name, variable.name), variable.value); });
 	});
@@ -413,7 +413,7 @@ const toSnapshotRule = async (value) => {
 		return null;
 	}
 
-	const rule = (await sanoid.getRules()).find((rule) => { return rule.name.toLowerCase() === name; });
+	const rule = (await sanoidUtils.getRules()).find((rule) => { return rule.name.toLowerCase() === name; });
 	if (!rule) {
 		throw new Error(`The protection rule ${value} no longer exists.`);
 	}
@@ -432,12 +432,12 @@ const removeStorage = async (job, module, name, title, dataset) => {
 
 const installCustomApp = async (job, module) => {
 	const { config: request } = job.data;
-	if (!await holdsVirtualIp()) {
+	if (!await virtualIpUtils.holdsVirtualIp()) {
 		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 
 	const title = String(request?.name ?? '').trim().toLowerCase();
-	const name = `${NAME_PREFIX}${title}`;
+	const name = `${appsUtils.CUSTOM_NAME_PREFIX}${title}`;
 	if (!NAME_PATTERN.test(title) || name.length > NAME_MAX_LENGTH) {
 		throw new Error(`'${title}' is not a valid app name. Use lowercase letters, numbers and hyphens.`);
 	}
@@ -488,10 +488,10 @@ const install = async (job, module, name, title, request) => {
 	await module.updateJobProgress(job, `Setting up ${title} snapshots...`);
 	try {
 		if (!snapshotRule) {
-			await sanoid.setMode(dataset, 'disabled');
+			await sanoidUtils.setMode(dataset, 'disabled');
 		} else {
-			await sanoid.setMode(dataset, 'enabled');
-			await sanoid.setRule(dataset, snapshotRule);
+			await sanoidUtils.setMode(dataset, 'enabled');
+			await sanoidUtils.setRule(dataset, snapshotRule);
 		}
 	} catch (error) {
 		log.error(`Could not set the ${name} snapshots configuration:`, error);
@@ -515,11 +515,11 @@ const install = async (job, module, name, title, request) => {
 
 const updateCustomApp = async (job, module) => {
 	const { config: request } = job.data;
-	if (!await holdsVirtualIp()) {
+	if (!await virtualIpUtils.holdsVirtualIp()) {
 		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 
-	const name = `${NAME_PREFIX}${String(request?.name ?? '').trim().toLowerCase()}`;
+	const name = `${appsUtils.CUSTOM_NAME_PREFIX}${String(request?.name ?? '').trim().toLowerCase()}`;
 	return await module.withAppLock(name, () => { return update(job, module, name, request); });
 };
 

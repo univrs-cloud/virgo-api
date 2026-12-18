@@ -6,11 +6,11 @@ import dockerCompose from 'docker-compose';
 import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
-import * as sanoid from '../../utils/sanoid.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { isNodeApp } from '../../utils/datasets.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as datasetsUtils from '../../utils/datasets.js';
 import { createLog } from '../../utils/log.js';
-import { formatPortConflicts, getPortConflicts } from '../../utils/port_conflicts.js';
+import * as portConflictsUtils from '../../utils/port_conflicts.js';
 
 const log = createLog('docker:perform_action');
 
@@ -36,9 +36,9 @@ const ensurePortsAvailable = async (module, name, action, serviceName) => {
 	}
 
 	const containers = camelcaseKeys(await docker.listContainers({ all: true }), { deep: true });
-	const conflicts = getPortConflicts(requiredPorts, containers, module.toArray(module.getState('configured')), name);
+	const conflicts = portConflictsUtils.getPortConflicts(requiredPorts, containers, module.toArray(module.getState('configured')), name);
 	if (conflicts.length > 0) {
-		throw new Error(formatPortConflicts(conflicts, action));
+		throw new Error(portConflictsUtils.formatPortConflicts(conflicts, action));
 	}
 };
 
@@ -88,7 +88,7 @@ const performAppAction = async (job, module) => {
 	if (composeProject === false) {
 		throw new Error(`${title} app is not set up to perform ${config.action} action.`);
 	}
-	if (['start', 'restart', 'recreate'].includes(config.action) && !await holdsVirtualIp() && !await isNodeApp(config.name)) {
+	if (['start', 'restart', 'recreate'].includes(config.action) && !await virtualIpUtils.holdsVirtualIp() && !await datasetsUtils.isNodeApp(config.name)) {
 		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 	if (['start', 'restart', 'recreate'].includes(config.action)) {
@@ -144,9 +144,9 @@ const performAppAction = async (job, module) => {
 		await DataService.deleteApplication(config.name);
 		try {
 			const dataset = `${module.appsDataset}/${existingApp.name}`;
-			const policies = await sanoid.getPolicies([dataset]);
+			const policies = await sanoidUtils.getPolicies([dataset]);
 			if (policies[dataset]?.mode === 'enabled') {
-				await sanoid.setMode(dataset, 'paused');
+				await sanoidUtils.setMode(dataset, 'paused');
 			}
 		} catch (error) {
 			log.error(`Could not pause the ${existingApp.name} snapshots: ${error.message}`);

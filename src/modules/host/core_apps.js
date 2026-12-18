@@ -5,18 +5,17 @@ import { execa } from 'execa';
 import { Queue, QueueEvents } from 'bullmq';
 import config from '../../../config.js';
 import DataService from '../../database/data_service.js';
-import { getCoreApps, getCoreAppTitle } from '../../utils/core_apps.js';
-import { getOwnAddress } from '../../utils/network.js';
-import { isFleetZone } from '../../utils/certificate.js';
+import * as coreAppsUtils from '../../utils/core_apps.js';
+import * as networkUtils from '../../utils/network.js';
+import * as certificateUtils from '../../utils/certificate.js';
 import docker from '../../utils/docker_client.js';
 import { getQueueName } from '../../queues.js';
-import { APPS_DIR } from '../../utils/pool.js';
+import * as poolUtils from '../../utils/pool.js';
+import * as appsUtils from '../../utils/apps.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:core_apps');
 
-const COMPOSE_DIR = '.docker';
-const ENV_LINE_PATTERN = /^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/gm;
 // Nothing can be signed into until these exist: traefik answers on the node's name, authelia owns the
 // accounts and the file the password step writes to. DOMAIN is the node's own name, which each
 // template prefixes itself, routing to traefik.<fqdn> and auth.<fqdn>. Certificates come from Let's
@@ -24,13 +23,13 @@ const ENV_LINE_PATTERN = /^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/gm;
 // it is obtained on their node's behalf.
 const SSL_EMAIL = 'voyager@univrs.cloud';
 const CORE_APP_ENV = {
-	authelia: ({ fqdn }) => { return { DOMAIN: fqdn, CERTRESOLVER: (isFleetZone(fqdn) ? '' : 'le') }; },
-	traefik: ({ fqdn }) => { return { DOMAIN: fqdn, CERTRESOLVER: (isFleetZone(fqdn) ? 'ledns' : 'le'), TRAEFIK_DASHBOARD_CERTRESOLVER: (isFleetZone(fqdn) ? '' : 'le'), EMAIL: SSL_EMAIL }; }
+	authelia: ({ fqdn }) => { return { DOMAIN: fqdn, CERTRESOLVER: (certificateUtils.isFleetZone(fqdn) ? '' : 'le') }; },
+	traefik: ({ fqdn }) => { return { DOMAIN: fqdn, CERTRESOLVER: (certificateUtils.isFleetZone(fqdn) ? 'ledns' : 'le'), TRAEFIK_DASHBOARD_CERTRESOLVER: (certificateUtils.isFleetZone(fqdn) ? '' : 'le'), EMAIL: SSL_EMAIL }; }
 };
 
 const getNodeAddress = async () => {
 	const { virtualIp } = await DataService.getConfiguration();
-	return getOwnAddress(virtualIp?.address);
+	return networkUtils.getOwnAddress(virtualIp?.address);
 };
 
 const getFqdn = async () => {
@@ -40,8 +39,8 @@ const getFqdn = async () => {
 
 const readAppEnv = async (name) => {
 	try {
-		const content = await fs.readFile(path.join(APPS_DIR, name, COMPOSE_DIR, '.env'), 'utf-8');
-		return Object.fromEntries([...content.matchAll(ENV_LINE_PATTERN)].map(([, key, value]) => { return [key, value]; }));
+		const content = await fs.readFile(path.join(poolUtils.APPS_DIR, name, appsUtils.COMPOSE_DIR, '.env'), 'utf-8');
+		return Object.fromEntries([...content.matchAll(appsUtils.ENV_LINE_PATTERN)].map(([, key, value]) => { return [key, value]; }));
 	} catch (error) {
 		return null;
 	}
@@ -97,10 +96,10 @@ const getOutdatedCoreApps = async (names) => {
 };
 
 const requestCoreApps = async (config, socket, module) => {
-	const installed = await getInstalledCoreApps(getCoreApps());
+	const installed = await getInstalledCoreApps(coreAppsUtils.getCoreApps());
 	const outdated = await getOutdatedCoreApps(installed);
 	const apps = [];
-	for (const name of getCoreApps()) {
+	for (const name of coreAppsUtils.getCoreApps()) {
 		if (!installed.includes(name) || outdated.includes(name) || !await isAppRunning(name)) {
 			apps.push(name);
 		}
@@ -125,7 +124,7 @@ const reinstallCoreApps = async (job, module, apps) => {
 		throw new Error('Core apps were not reinstalled: this node has no name or address.');
 	}
 
-	await module.updateJobProgress(job, `Reinstalling ${apps.map(getCoreAppTitle).join(', ')}...`);
+	await module.updateJobProgress(job, `Reinstalling ${apps.map(coreAppsUtils.getCoreAppTitle).join(', ')}...`);
 	const connection = {
 		host: config.redis.host,
 		port: config.redis.port
@@ -149,7 +148,7 @@ const reinstallCoreApps = async (job, module, apps) => {
 		}));
 		const failedApps = apps.filter((name, index) => {
 			return results[index].status === 'rejected';
-		}).map(getCoreAppTitle);
+		}).map(coreAppsUtils.getCoreAppTitle);
 		if (failedApps.length) {
 			throw new Error(`Could not reinstall ${failedApps.join(' and ')}.`);
 		}
@@ -160,7 +159,7 @@ const reinstallCoreApps = async (job, module, apps) => {
 };
 
 const reinstall = async (job, module) => {
-	const installedApps = await getInstalledCoreApps(getCoreApps());
+	const installedApps = await getInstalledCoreApps(coreAppsUtils.getCoreApps());
 	const outdatedApps = await getOutdatedCoreApps(installedApps);
 	await reinstallCoreApps(job, module, outdatedApps);
 };
@@ -184,8 +183,8 @@ const installCoreApps = async (job, module) => {
 	// Every app is attempted before the job gives up: they are independent, and one that fails should not
 	// hide whether the other would have worked. What failed is reported once, at the end.
 	const failedApps = [];
-	for (const name of (job.data?.config?.apps || getCoreApps())) {
-		const title = getCoreAppTitle(name);
+	for (const name of (job.data?.config?.apps || coreAppsUtils.getCoreApps())) {
+		const title = coreAppsUtils.getCoreAppTitle(name);
 		await module.updateJobProgress(job, `Installing ${title}...`);
 		const { exitCode, stderr } = await execa('virgo', ['apps', 'install', name, '--force', '--env-json', JSON.stringify(CORE_APP_ENV[name]({ fqdn, address }))], { reject: false });
 		if (exitCode !== 0) {

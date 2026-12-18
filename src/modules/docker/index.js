@@ -1,24 +1,22 @@
 import { promises as fs } from 'fs';
 import path from 'path';
-import camelcaseKeys from 'camelcase-keys';
 import * as yaml from 'js-yaml';
 import { execa } from 'execa';
 import config from '../../../config.js';
 import BaseModule from '../base.js';
 import DataService from '../../database/data_service.js';
 import docker from '../../utils/docker_client.js';
-import * as sanoid from '../../utils/sanoid.js';
-import { isCoreApp } from '../../utils/core_apps.js';
-import * as traefikConfig from '../../utils/traefik_config.js';
-import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcuts.js';
-import { APPS_DATASET, CONFIG_ASSETS_DIR, REPLICA_PROPERTY } from '../../utils/pool.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as coreAppsUtils from '../../utils/core_apps.js';
+import * as traefikConfigUtils from '../../utils/traefik_config.js';
+import * as shortcutsUtils from '../../utils/shortcuts.js';
+import * as poolUtils from '../../utils/pool.js';
+import * as appsUtils from '../../utils/apps.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker');
-const ENV_LINE_PATTERN = /^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/gm;
 
 const CUSTOM_MARKER = 'custom';
-const CUSTOM_NAME_PREFIX = 'custom-';
 const TEMPLATES_FETCH_TIMEOUT_MS = 15000;
 const VOLUME_PATTERN = /^\$\{APP_DIR(?::-[^}]*)?\}\/(.+?):([^:]+?)(:ro)?$/;
 const PORT_PATTERN = /^(\d+):(\d+)\/(tcp|udp)$/;
@@ -88,10 +86,10 @@ const configuredFor = (configured, tier) => {
 };
 
 class DockerModule extends BaseModule {
-	#composeDir = '.docker';
-	#appsDataset = APPS_DATASET;
+	#composeDir = appsUtils.COMPOSE_DIR;
+	#appsDataset = poolUtils.APPS_DATASET;
 	#appsDir;
-	#appIconsDir = `${CONFIG_ASSETS_DIR}/apps`;
+	#appIconsDir = `${poolUtils.CONFIG_ASSETS_DIR}/apps`;
 	#platform = (process.arch === 'x64' ? 'amd64' : process.arch);
 	#appLocks = new Map();
 	#configuredRefreshQueue = Promise.resolve();
@@ -213,7 +211,7 @@ class DockerModule extends BaseModule {
 
 	findTemplateByAppName(templates, appName) {
 		const name = String(appName ?? '').toLowerCase();
-		if (name.startsWith(CUSTOM_NAME_PREFIX)) {
+		if (name.startsWith(appsUtils.CUSTOM_NAME_PREFIX)) {
 			return undefined;
 		}
 
@@ -314,21 +312,21 @@ class DockerModule extends BaseModule {
 		try {
 			const configured = await DataService.getConfigured();
 			const apps = configured.filter((entry) => { return entry.type === 'app'; });
-			const { stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${REPLICA_PROPERTY}`, this.appsDataset], { reject: false });
+			const { stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${poolUtils.REPLICA_PROPERTY}`, this.appsDataset], { reject: false });
 			const datasets = (JSON.parse(zfsList || '{}')?.datasets || {});
 			for (const entry of apps) {
 				entry.dataset = `${this.appsDataset}/${entry.name}`;
 				entry.hasDataset = Boolean(datasets[entry.dataset]);
-				const replicaOf = datasets[entry.dataset]?.properties?.[REPLICA_PROPERTY]?.value;
+				const replicaOf = datasets[entry.dataset]?.properties?.[poolUtils.REPLICA_PROPERTY]?.value;
 				entry.replicaOf = ([undefined, '-'].includes(replicaOf) ? null : replicaOf);
 			}
-			const policies = await sanoid.getPolicies(apps.map((entry) => { return entry.dataset; }));
+			const policies = await sanoidUtils.getPolicies(apps.map((entry) => { return entry.dataset; }));
 			for (const entry of apps) {
 				entry.snapshotPolicy = policies[entry.dataset];
 			}
-			const received = await readReceivedShortcuts();
+			const received = await shortcutsUtils.readReceivedShortcuts();
 			for (const entry of configured.filter((item) => { return item.type === 'shortcut'; })) {
-				entry.owner = await getShortcutOwner(entry.url);
+				entry.owner = await shortcutsUtils.getShortcutOwner(entry.url);
 				entry.isReceived = received.includes(entry.name);
 			}
 			this.setState('configured', configured);
@@ -360,7 +358,7 @@ class DockerModule extends BaseModule {
 	async readAppEnv(name) {
 		try {
 			const content = await fs.readFile(path.join(this.appsDir, name, this.composeDir, '.env'), 'utf-8');
-			return Object.fromEntries([...content.matchAll(ENV_LINE_PATTERN)].map(([, key, value]) => {
+			return Object.fromEntries([...content.matchAll(appsUtils.ENV_LINE_PATTERN)].map(([, key, value]) => {
 				return [key, value.replace(/\\(.)/g, (match, character) => { return ({ n: '\n', r: '\r' })[character] ?? character; })];
 			}));
 		} catch (error) {
@@ -375,7 +373,7 @@ class DockerModule extends BaseModule {
 				return null;
 			}
 
-			const nodeDomain = String(traefikConfig.getClusterDomain() ?? '').toLowerCase();
+			const nodeDomain = String(traefikConfigUtils.getClusterDomain() ?? '').toLowerCase();
 			return {
 				name,
 				services: Object.entries(compose.services ?? {}).map(([service, definition]) => { return toCustomService(service, definition, nodeDomain); })
@@ -413,7 +411,7 @@ class DockerModule extends BaseModule {
 			}
 
 			const template = this.findTemplateByAppName(templates, entry.name);
-			if (!template || isCoreApp(entry.name)) {
+			if (!template || coreAppsUtils.isCoreApp(entry.name)) {
 				continue;
 			}
 

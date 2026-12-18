@@ -4,10 +4,10 @@ import path from 'path';
 import { execa } from 'execa';
 import ini from 'ini';
 import DataService from '../../database/data_service.js';
-import * as sanoid from '../../utils/sanoid.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { readNodeApps, readMountpoints, datasetOf } from '../../utils/datasets.js';
-import { POOL_NAME, CONFIG_ASSETS_DIR, SHARES_CONFIG_DIR, RECEIVED_SETTINGS_DIR, REPLICAS_SETTINGS_DIR, REPLICATED_PARENTS, SHARE_FILES } from '../../utils/pool.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as datasetsUtils from '../../utils/datasets.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:cluster_settings');
@@ -16,7 +16,6 @@ const SETTINGS_FILE = 'settings.json';
 const SHARES_FOLDER = 'shares';
 const ASSETS_FOLDER = 'assets';
 const ASSET_FOLDERS = ['apps', 'shortcuts'];
-const ASSET_PATTERN = /^(apps|shortcuts)\/[a-z0-9][a-z0-9._-]{0,254}$/i;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,127}$/i;
 
@@ -28,11 +27,16 @@ const digestOf = (content) => {
 	return crypto.createHash('sha256').update(content).digest('hex');
 };
 
+const isAssetPath = (assetPath) => {
+	const [folder, name, ...rest] = assetPath.split('/');
+	return (rest.length === 0 && ASSET_FOLDERS.includes(folder.toLowerCase()) && poolUtils.ICON_NAME_PATTERN.test(name ?? ''));
+};
+
 const readAssets = async (directory) => {
 	const assets = [];
 	for (const folder of ASSET_FOLDERS) {
 		const entries = await fs.readdir(path.join(directory, folder), { withFileTypes: true }).catch(() => { return []; });
-		for (const entry of entries.filter((file) => { return file.isFile() && ASSET_PATTERN.test(`${folder}/${file.name}`); })) {
+		for (const entry of entries.filter((file) => { return file.isFile() && poolUtils.ICON_NAME_PATTERN.test(file.name); })) {
 			const content = await fs.readFile(path.join(directory, folder, entry.name)).catch(() => { return null; });
 			if (content !== null) {
 				assets.push({ path: `${folder}/${entry.name}`, digest: digestOf(content) });
@@ -44,26 +48,26 @@ const readAssets = async (directory) => {
 };
 
 const readPolicies = async () => {
-	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', 'name', ...REPLICATED_PARENTS], { reject: false });
+	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', 'name', ...poolUtils.REPLICATED_PARENTS], { reject: false });
 	if (exitCode !== 0) {
 		return [];
 	}
 
-	const datasets = Object.keys(JSON.parse(zfsList || '{}')?.datasets || {}).filter((name) => { return !REPLICATED_PARENTS.includes(name); });
-	const policies = await sanoid.getPolicies(datasets);
+	const datasets = Object.keys(JSON.parse(zfsList || '{}')?.datasets || {}).filter((name) => { return !poolUtils.REPLICATED_PARENTS.includes(name); });
+	const policies = await sanoidUtils.getPolicies(datasets);
 	return datasets.filter((dataset) => { return policies[dataset]; }).map((dataset) => {
 		return { dataset, mode: policies[dataset].mode, retention: policies[dataset].retention };
 	});
 };
 
 const buildPackage = async () => {
-	const nodeApps = await readNodeApps();
+	const nodeApps = await datasetsUtils.readNodeApps();
 	const configured = (await DataService.getConfigured()).filter((entry) => {
 		return !(entry.type === 'app' && nodeApps.includes(entry.name.toLowerCase()));
 	});
 	const shares = {};
-	for (const file of SHARE_FILES) {
-		const content = await fs.readFile(path.join(SHARES_CONFIG_DIR, file), 'utf8').catch(() => { return null; });
+	for (const file of poolUtils.SHARE_FILES) {
+		const content = await fs.readFile(path.join(poolUtils.SHARES_CONFIG_DIR, file), 'utf8').catch(() => { return null; });
 		if (content !== null) {
 			shares[file] = content;
 		}
@@ -78,7 +82,7 @@ const buildPackage = async () => {
 		}),
 		shares,
 		policies: await readPolicies(),
-		assets: await readAssets(CONFIG_ASSETS_DIR)
+		assets: await readAssets(poolUtils.CONFIG_ASSETS_DIR)
 	};
 };
 
@@ -92,11 +96,11 @@ const readIncoming = (payload) => {
 			return (isObject(entry) && ['app', 'shortcut'].includes(entry.type) && typeof entry.name === 'string' && Number.isInteger(entry.order));
 		}),
 		policies: (Array.isArray(payload?.policies) ? payload.policies : []).filter((policy) => {
-			return (isObject(policy) && typeof policy.dataset === 'string' && REPLICATED_PARENTS.some((parent) => { return policy.dataset.startsWith(`${parent}/`) && NAME_PATTERN.test(policy.dataset.slice(parent.length + 1)); }) && sanoid.MODES.includes(policy.mode) && sanoid.RETENTION_KEYS.every((key) => { return Number.isInteger(policy.retention?.[key]) && policy.retention[key] >= 0; }));
+			return (isObject(policy) && typeof policy.dataset === 'string' && poolUtils.REPLICATED_PARENTS.some((parent) => { return policy.dataset.startsWith(`${parent}/`) && NAME_PATTERN.test(policy.dataset.slice(parent.length + 1)); }) && sanoidUtils.MODES.includes(policy.mode) && sanoidUtils.RETENTION_KEYS.every((key) => { return Number.isInteger(policy.retention?.[key]) && policy.retention[key] >= 0; }));
 		}),
-		shares: Object.fromEntries(SHARE_FILES.filter((file) => { return typeof payload?.shares?.[file] === 'string'; }).map((file) => { return [file, payload.shares[file]]; })),
+		shares: Object.fromEntries(poolUtils.SHARE_FILES.filter((file) => { return typeof payload?.shares?.[file] === 'string'; }).map((file) => { return [file, payload.shares[file]]; })),
 		assets: (Array.isArray(payload?.assets) ? payload.assets : []).filter((asset) => {
-			return (isObject(asset) && typeof asset.path === 'string' && ASSET_PATTERN.test(asset.path) && typeof asset.digest === 'string' && DIGEST_PATTERN.test(asset.digest));
+			return (isObject(asset) && typeof asset.path === 'string' && isAssetPath(asset.path) && typeof asset.digest === 'string' && DIGEST_PATTERN.test(asset.digest));
 		})
 	};
 };
@@ -128,7 +132,7 @@ const store = async (peer, directory, payload, afterAssets) => {
 	try {
 		await fs.mkdir(path.join(directory, SHARES_FOLDER), { recursive: true, mode: 0o700 });
 		await fs.writeFile(path.join(directory, SETTINGS_FILE), `${JSON.stringify({ applications: incoming.applications, orders: incoming.orders, policies: incoming.policies }, null, '\t')}\n`, { encoding: 'utf8', mode: 0o600 });
-		for (const file of SHARE_FILES) {
+		for (const file of poolUtils.SHARE_FILES) {
 			if (incoming.shares[file] === undefined) {
 				await fs.rm(path.join(directory, SHARES_FOLDER, file), { force: true });
 			} else {
@@ -148,11 +152,11 @@ const store = async (peer, directory, payload, afterAssets) => {
 };
 
 const receive = async (peer, payload) => {
-	return store(peer, RECEIVED_SETTINGS_DIR, payload, applyReceived);
+	return store(peer, poolUtils.RECEIVED_SETTINGS_DIR, payload, applyReceived);
 };
 
 const keep = async (peer, payload) => {
-	const answer = await store(peer, path.join(REPLICAS_SETTINGS_DIR, peer.id), payload, () => {});
+	const answer = await store(peer, path.join(poolUtils.REPLICAS_SETTINGS_DIR, peer.id), payload, () => {});
 	if (answer.status === 'ok') {
 		await applyPruning(peer.id);
 	}
@@ -163,22 +167,22 @@ const keep = async (peer, payload) => {
 const applyPruning = async (sourceId) => {
 	let settings = null;
 	try {
-		settings = readIncoming(JSON.parse(await fs.readFile(path.join(REPLICAS_SETTINGS_DIR, sourceId, SETTINGS_FILE), 'utf8')));
+		settings = readIncoming(JSON.parse(await fs.readFile(path.join(poolUtils.REPLICAS_SETTINGS_DIR, sourceId, SETTINGS_FILE), 'utf8')));
 	} catch (error) {
 		return;
 	}
 
-	const parent = `${POOL_NAME}/replicas/${sourceId}`;
+	const parent = `${poolUtils.REPLICAS_DATASET}/${sourceId}`;
 	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-r', '-o', 'name', parent], { reject: false });
 	const existing = (exitCode === 0 ? Object.keys(JSON.parse(zfsList || '{}')?.datasets || {}) : []);
 	for (const policy of settings.policies) {
-		const local = `${parent}/${policy.dataset.slice(POOL_NAME.length + 1)}`;
+		const local = `${parent}/${policy.dataset.slice(poolUtils.POOL_NAME.length + 1)}`;
 		if (!existing.includes(local)) {
 			continue;
 		}
 
 		try {
-			await (policy.mode === 'enabled' ? sanoid.setPruning(local, policy.retention) : sanoid.setMode(local, 'paused'));
+			await (policy.mode === 'enabled' ? sanoidUtils.setPruning(local, policy.retention) : sanoidUtils.setMode(local, 'paused'));
 		} catch (error) {
 			log.warn(`Could not set how long ${local} keeps its snapshots:`, error);
 		}
@@ -186,7 +190,7 @@ const applyPruning = async (sourceId) => {
 };
 
 const applyAllPruning = async () => {
-	const sources = await fs.readdir(REPLICAS_SETTINGS_DIR, { withFileTypes: true }).catch(() => { return []; });
+	const sources = await fs.readdir(poolUtils.REPLICAS_SETTINGS_DIR, { withFileTypes: true }).catch(() => { return []; });
 	for (const source of sources.filter((entry) => { return entry.isDirectory(); })) {
 		await applyPruning(source.name);
 	}
@@ -194,19 +198,19 @@ const applyAllPruning = async () => {
 
 const readAsset = async (payload) => {
 	const assetPath = payload?.path;
-	if (typeof assetPath !== 'string' || !ASSET_PATTERN.test(assetPath)) {
+	if (typeof assetPath !== 'string' || !isAssetPath(assetPath)) {
 		return { status: 'failed', message: 'No such icon.' };
 	}
 
 	try {
-		return { status: 'ok', data: (await fs.readFile(path.join(CONFIG_ASSETS_DIR, assetPath))).toString('base64') };
+		return { status: 'ok', data: (await fs.readFile(path.join(poolUtils.CONFIG_ASSETS_DIR, assetPath))).toString('base64') };
 	} catch (error) {
 		return { status: 'failed', message: 'No such icon.' };
 	}
 };
 
 const applyApplications = async (settings) => {
-	const nodeApps = await readNodeApps();
+	const nodeApps = await datasetsUtils.readNodeApps();
 	const isNodeApp = (name) => { return nodeApps.includes(name.toLowerCase()); };
 	const applications = settings.applications.filter((application) => { return !isNodeApp(application.name); });
 	for (const application of applications) {
@@ -231,19 +235,19 @@ const applyApplications = async (settings) => {
 };
 
 const applyAssets = async () => {
-	for (const asset of await readAssets(path.join(RECEIVED_SETTINGS_DIR, ASSETS_FOLDER))) {
-		await fs.mkdir(path.dirname(path.join(CONFIG_ASSETS_DIR, asset.path)), { recursive: true });
-		await fs.copyFile(path.join(RECEIVED_SETTINGS_DIR, ASSETS_FOLDER, asset.path), path.join(CONFIG_ASSETS_DIR, asset.path));
+	for (const asset of await readAssets(path.join(poolUtils.RECEIVED_SETTINGS_DIR, ASSETS_FOLDER))) {
+		await fs.mkdir(path.dirname(path.join(poolUtils.CONFIG_ASSETS_DIR, asset.path)), { recursive: true });
+		await fs.copyFile(path.join(poolUtils.RECEIVED_SETTINGS_DIR, ASSETS_FOLDER, asset.path), path.join(poolUtils.CONFIG_ASSETS_DIR, asset.path));
 	}
 };
 
 const applyShares = async () => {
-	const mountpoints = (await readMountpoints()).filter((dataset) => { return dataset.isMounted; });
+	const mountpoints = (await datasetsUtils.readMountpoints()).filter((dataset) => { return dataset.isMounted; });
 	const isServable = (sharePath) => {
-		return (typeof sharePath === 'string' && Boolean(datasetOf(mountpoints, sharePath)));
+		return (typeof sharePath === 'string' && Boolean(datasetsUtils.datasetOf(mountpoints, sharePath)));
 	};
-	for (const file of SHARE_FILES) {
-		const content = await fs.readFile(path.join(RECEIVED_SETTINGS_DIR, SHARES_FOLDER, file), 'utf8').catch(() => { return null; });
+	for (const file of poolUtils.SHARE_FILES) {
+		const content = await fs.readFile(path.join(poolUtils.RECEIVED_SETTINGS_DIR, SHARES_FOLDER, file), 'utf8').catch(() => { return null; });
 		if (content === null) {
 			continue;
 		}
@@ -255,7 +259,7 @@ const applyShares = async () => {
 			}
 		}
 
-		await fs.writeFile(path.join(SHARES_CONFIG_DIR, file), ini.stringify(sections), 'utf8');
+		await fs.writeFile(path.join(poolUtils.SHARES_CONFIG_DIR, file), ini.stringify(sections), 'utf8');
 	}
 
 	await execa('smbcontrol', ['all', 'reload-config'], { reject: false });
@@ -264,7 +268,7 @@ const applyShares = async () => {
 const applyReceived = async () => {
 	let settings = null;
 	try {
-		settings = readIncoming(JSON.parse(await fs.readFile(path.join(RECEIVED_SETTINGS_DIR, SETTINGS_FILE), 'utf8')));
+		settings = readIncoming(JSON.parse(await fs.readFile(path.join(poolUtils.RECEIVED_SETTINGS_DIR, SETTINGS_FILE), 'utf8')));
 	} catch (error) {
 		return;
 	}
@@ -282,20 +286,20 @@ const applyReceived = async () => {
 };
 
 const queueReceived = (task) => {
-	const queued = (assetQueues.get(RECEIVED_SETTINGS_DIR) ?? Promise.resolve()).then(task).catch((error) => {
+	const queued = (assetQueues.get(poolUtils.RECEIVED_SETTINGS_DIR) ?? Promise.resolve()).then(task).catch((error) => {
 		log.warn('Could not apply the received apps, share settings and icons:', error);
 	});
-	assetQueues.set(RECEIVED_SETTINGS_DIR, queued);
+	assetQueues.set(poolUtils.RECEIVED_SETTINGS_DIR, queued);
 	return queued;
 };
 
 const clearReceived = async () => {
-	await fs.rm(path.join(RECEIVED_SETTINGS_DIR, SETTINGS_FILE), { force: true });
-	await fs.rm(path.join(RECEIVED_SETTINGS_DIR, SHARES_FOLDER), { recursive: true, force: true });
+	await fs.rm(path.join(poolUtils.RECEIVED_SETTINGS_DIR, SETTINGS_FILE), { force: true });
+	await fs.rm(path.join(poolUtils.RECEIVED_SETTINGS_DIR, SHARES_FOLDER), { recursive: true, force: true });
 };
 
 const followVirtualIp = async () => {
-	const holds = await holdsVirtualIp();
+	const holds = await virtualIpUtils.holdsVirtualIp();
 	if (holds && isHolder === false) {
 		log.info('This node took over the virtual IP; applying the apps, share settings and icons it received.');
 		await queueReceived(async () => {
@@ -310,19 +314,19 @@ const followVirtualIp = async () => {
 
 const register = (module) => {
 	hostModule = module;
-	holdsVirtualIp().then((holds) => { isHolder = holds; });
+	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
 	module.eventEmitter
 		.on('host:network:virtualIp:updated', () => {
 			followVirtualIp();
 		})
 		.on('cluster:state:adopted', async () => {
-			if (await holdsVirtualIp()) {
+			if (await virtualIpUtils.holdsVirtualIp()) {
 				queueReceived(clearReceived);
 			}
 		})
 		.on('replication:received', async () => {
 			await applyAllPruning();
-			if (await holdsVirtualIp()) {
+			if (await virtualIpUtils.holdsVirtualIp()) {
 				return;
 			}
 

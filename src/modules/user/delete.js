@@ -3,7 +3,7 @@ import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
 import ini from 'ini';
-import { OWNER_UID } from '../../utils/owner.js';
+import * as ownerUtils from '../../utils/owner.js';
 
 const linuxUser = linuxSysUser.promise();
 const deleteUser = async (job, module) => {
@@ -13,7 +13,7 @@ const deleteUser = async (job, module) => {
 		throw new Error(`User ${config.username} not found.`);
 	}
 
-	if (user.uid === OWNER_UID) {
+	if (user.uid === ownerUtils.OWNER_UID) {
 		throw new Error(`Owner cannot be deleted.`);
 	}
 

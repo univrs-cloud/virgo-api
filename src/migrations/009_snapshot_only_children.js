@@ -1,7 +1,7 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execa } from 'execa';
-import * as sanoid from '../utils/sanoid.js';
+import * as sanoidUtils from '../utils/sanoid.js';
 import { createLog } from '../utils/log.js';
 
 const log = createLog('migrations');
@@ -35,9 +35,9 @@ const destroyParentSnapshots = async (dataset) => {
 const snapshotOnlyChildren = async () => {
 	try {
 		for (const dataset of PARENT_DATASETS) {
-			await sanoid.setValues(dataset, { process_children_only: 'yes' });
+			await sanoidUtils.setValues(dataset, { process_children_only: 'yes' });
 		}
-		await sanoid.addSection(BACKUP_DISKS_DATASET, { use_template: 'production', recursive: 'yes', process_children_only: 'yes' });
+		await sanoidUtils.addSection(BACKUP_DISKS_DATASET, { use_template: 'production', recursive: 'yes', process_children_only: 'yes' });
 
 		for (const dataset of PARENT_DATASETS) {
 			await destroyParentSnapshots(dataset);

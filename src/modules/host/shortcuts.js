@@ -1,16 +1,15 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import DataService from '../../database/data_service.js';
-import * as traefikConfig from '../../utils/traefik_config.js';
-import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcuts.js';
-import { CONFIG_ASSETS_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
+import * as traefikConfigUtils from '../../utils/traefik_config.js';
+import * as shortcutsUtils from '../../utils/shortcuts.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:shortcuts');
 
-const ICONS_DIR = `${CONFIG_ASSETS_DIR}/shortcuts`;
+const ICONS_DIR = `${poolUtils.CONFIG_ASSETS_DIR}/shortcuts`;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
-const ICON_PATTERN = /^[a-z0-9][a-z0-9._-]{0,254}$/i;
 const SUBDOMAIN_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
 let hostModule = null;
@@ -33,7 +32,7 @@ const describe = (shortcut) => {
 
 const readClusterShortcuts = async () => {
 	const shortcuts = await DataService.getShortcuts();
-	const owners = await Promise.all(shortcuts.map((shortcut) => { return getShortcutOwner(shortcut.url); }));
+	const owners = await Promise.all(shortcuts.map((shortcut) => { return shortcutsUtils.getShortcutOwner(shortcut.url); }));
 	return shortcuts.filter((shortcut, index) => { return !owners[index]; }).map(describe);
 };
 
@@ -58,7 +57,7 @@ const buildPayload = async ({ isExternal } = {}) => {
 const readIncoming = (payload) => {
 	return (Array.isArray(payload?.shortcuts) ? payload.shortcuts : []).filter((shortcut) => {
 		return NAME_PATTERN.test(String(shortcut?.name || ''))
-			&& (!shortcut.icon || ICON_PATTERN.test(String(shortcut.icon)))
+			&& (!shortcut.icon || poolUtils.ICON_NAME_PATTERN.test(String(shortcut.icon)))
 			&& (!shortcut.traefik || (SUBDOMAIN_PATTERN.test(String(shortcut.traefik.subdomain || '')) && /^https?:\/\//i.test(String(shortcut.traefik.backendUrl || ''))));
 	}).map(describe);
 };
@@ -81,11 +80,11 @@ const fetchIcon = async (peer, icon) => {
 const apply = async (peer, incoming) => {
 	const local = await DataService.getShortcuts();
 	const configured = await DataService.getConfigured();
-	const previous = await readReceivedShortcuts();
+	const previous = await shortcutsUtils.readReceivedShortcuts();
 	const applied = [];
 	for (const shortcut of incoming) {
 		const existing = local.find((entry) => { return entry.name === shortcut.name; });
-		if (await getShortcutOwner(shortcut.url) || (existing && await getShortcutOwner(existing.url))) {
+		if (await shortcutsUtils.getShortcutOwner(shortcut.url) || (existing && await shortcutsUtils.getShortcutOwner(existing.url))) {
 			log.warn(`Skipped the shortcut ${shortcut.name} from ${peer.name || peer.address}: its address or the one here belongs to a node.`);
 			continue;
 		}
@@ -106,7 +105,7 @@ const apply = async (peer, incoming) => {
 		const order = configured.find((entry) => { return entry.type === 'shortcut' && entry.name === shortcut.name; })?.order;
 		await DataService.setShortcut({ id: existing?.id, ...shortcut });
 		if (shortcut.traefik) {
-			await traefikConfig.setEnabled(shortcut.traefik.subdomain, shortcut.traefik.isEnabled);
+			await traefikConfigUtils.setEnabled(shortcut.traefik.subdomain, shortcut.traefik.isEnabled);
 		}
 
 		if (existing && existing.category === shortcut.category && Number.isInteger(order)) {
@@ -116,7 +115,7 @@ const apply = async (peer, incoming) => {
 
 	for (const name of previous.filter((entry) => { return !applied.includes(entry); })) {
 		const existing = local.find((entry) => { return entry.name === name; });
-		if (existing && !await getShortcutOwner(existing.url)) {
+		if (existing && !await shortcutsUtils.getShortcutOwner(existing.url)) {
 			await DataService.deleteShortcut(name);
 		}
 	}
@@ -137,7 +136,7 @@ const receive = async (peer, payload) => {
 };
 
 const keep = async (peer, payload) => {
-	const directory = path.join(REPLICAS_SETTINGS_DIR, peer.id);
+	const directory = path.join(poolUtils.REPLICAS_SETTINGS_DIR, peer.id);
 	const iconsDirectory = path.join(directory, 'shortcuts');
 	const shortcuts = readIncoming(payload);
 	try {
@@ -159,7 +158,7 @@ const keep = async (peer, payload) => {
 
 const readIcon = async (payload) => {
 	const icon = String(payload?.icon || '');
-	if (!ICON_PATTERN.test(icon)) {
+	if (!poolUtils.ICON_NAME_PATTERN.test(icon)) {
 		return { status: 'failed', message: 'No such icon.' };
 	}
 

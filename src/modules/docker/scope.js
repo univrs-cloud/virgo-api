@@ -1,6 +1,6 @@
 import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
-import { SCOPE_PROPERTY, NODE_SCOPE } from '../../utils/pool.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:scope');
@@ -8,13 +8,13 @@ const log = createLog('docker:scope');
 let marking = Promise.resolve();
 
 const readMark = async (dataset) => {
-	const { exitCode, stdout } = await execa('zfs', ['get', '-H', '-o', 'value,source', SCOPE_PROPERTY, dataset], { reject: false });
+	const { exitCode, stdout } = await execa('zfs', ['get', '-H', '-o', 'value,source', poolUtils.SCOPE_PROPERTY, dataset], { reject: false });
 	if (exitCode !== 0) {
 		return null;
 	}
 
 	const [value, source] = stdout.trim().split('\t');
-	return { isMarked: (String(value).toLowerCase() === NODE_SCOPE && String(source).toLowerCase() === 'local') };
+	return { isMarked: (String(value).toLowerCase() === poolUtils.NODE_SCOPE && String(source).toLowerCase() === 'local') };
 };
 
 const markNodeApps = async (module) => {
@@ -35,12 +35,12 @@ const markNodeApps = async (module) => {
 			continue;
 		}
 
-		const isNodeScoped = (String(template.scope ?? '').toLowerCase() === NODE_SCOPE);
+		const isNodeScoped = (String(template.scope ?? '').toLowerCase() === poolUtils.NODE_SCOPE);
 		if (isNodeScoped && !mark.isMarked) {
-			await execa('zfs', ['set', `${SCOPE_PROPERTY}=${NODE_SCOPE}`, dataset]);
+			await execa('zfs', ['set', `${poolUtils.SCOPE_PROPERTY}=${poolUtils.NODE_SCOPE}`, dataset]);
 			log.info(`Marked ${dataset} as running only on this node.`);
 		} else if (!isNodeScoped && mark.isMarked) {
-			await execa('zfs', ['inherit', SCOPE_PROPERTY, dataset]);
+			await execa('zfs', ['inherit', poolUtils.SCOPE_PROPERTY, dataset]);
 			log.info(`Removed the node-only mark from ${dataset}.`);
 		}
 	}

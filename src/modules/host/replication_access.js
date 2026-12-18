@@ -3,7 +3,7 @@ import path from 'path';
 import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
 import * as discovery from './discovery.js';
-import { getNodeId, isNodeId } from '../../utils/node_id.js';
+import * as nodeIdUtils from '../../utils/node_id.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:replication_access');
@@ -29,8 +29,8 @@ let syncing = false;
 let pending = null;
 let syncedLayout = null;
 let writtenAccess = null;
-const exchanges = new Map();
 let lock = Promise.resolve();
+const exchanges = new Map();
 
 const exclusive = (task) => {
 	const run = lock.then(task);
@@ -183,7 +183,7 @@ const writeAccess = async () => {
 	const entries = peers.map((peer) => {
 		return { peer, identity: kept.find((entry) => { return entry.id === peer.id; }) };
 	}).filter(({ peer, identity }) => {
-		return identity && isNodeId(peer.id) && ADDRESS_PATTERN.test(String(peer.address || ''));
+		return identity && nodeIdUtils.isNodeId(peer.id) && ADDRESS_PATTERN.test(String(peer.address || ''));
 	});
 
 	const recipients = entries.filter(({ peer }) => { return peer.role !== 'source'; });
@@ -252,7 +252,7 @@ const findIdentity = (identities, peer) => {
 };
 
 const startsExchange = async (peer) => {
-	return (peer.role ? peer.role === 'recipient' : (peer.pairedLast ?? await getNodeId() < peer.id));
+	return (peer.role ? peer.role === 'recipient' : (peer.pairedLast ?? await nodeIdUtils.getNodeId() < peer.id));
 };
 
 const needsExchange = async (peer, own) => {

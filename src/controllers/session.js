@@ -1,9 +1,9 @@
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { generateSync } from 'otplib';
-import * as authelia from '../utils/authelia.js';
-import * as sessions from '../utils/sessions.js';
-import * as twoFactor from '../utils/two_factor.js';
+import * as autheliaUtils from '../utils/authelia.js';
+import * as sessionsUtils from '../utils/sessions.js';
+import * as twoFactorUtils from '../utils/two_factor.js';
 import { createLog } from '../utils/log.js';
 
 const log = createLog('session');
@@ -39,7 +39,7 @@ router.post('/session', async (req, res, next) => {
 	}
 
 	try {
-		const { isAuthenticated, cookies, sessionId } = await authelia.login({
+		const { isAuthenticated, cookies, sessionId } = await autheliaUtils.login({
 			username,
 			password,
 			keepMeLoggedIn: Boolean(keepMeLoggedIn),
@@ -53,7 +53,7 @@ router.post('/session', async (req, res, next) => {
 		}
 
 		res.setHeader('set-cookie', cookies);
-		const { isAllowed } = await authelia.authorize({
+		const { isAllowed } = await autheliaUtils.authorize({
 			fqdn: requestFqdn(req),
 			clientAddress: req.ip,
 			cookie: cookies.map((cookie) => { return cookie.split(';')[0]; }).join('; ')
@@ -63,7 +63,7 @@ router.post('/session', async (req, res, next) => {
 			return;
 		}
 
-		await sessions.create({ sessionId, username, ipAddress: req.ip, userAgent: req.headers['user-agent'] });
+		await sessionsUtils.create({ sessionId, username, ipAddress: req.ip, userAgent: req.headers['user-agent'] });
 		res.json({ isCodeRequired: false });
 	} catch (error) {
 		next(error);
@@ -71,17 +71,17 @@ router.post('/session', async (req, res, next) => {
 });
 
 const verifyRecoveryCode = async ({ username, recoveryCode, fqdn, clientAddress, cookie }) => {
-	const index = await twoFactor.findRecoveryCode(username, recoveryCode);
-	const secret = (index < 0 ? null : await twoFactor.readSecret(username));
+	const index = await twoFactorUtils.findRecoveryCode(username, recoveryCode);
+	const secret = (index < 0 ? null : await twoFactorUtils.readSecret(username));
 	if (!secret) {
 		return { isVerified: false, cookies: [] };
 	}
 
 	const now = Math.floor(Date.now() / 1000);
 	for (const epoch of [now, now + TOTP_PERIOD_SECONDS]) {
-		const result = await authelia.verifyCode({ token: generateSync({ secret, epoch }), fqdn, clientAddress, cookie });
+		const result = await autheliaUtils.verifyCode({ token: generateSync({ secret, epoch }), fqdn, clientAddress, cookie });
 		if (result.isVerified) {
-			await twoFactor.useRecoveryCode(username, index);
+			await twoFactorUtils.useRecoveryCode(username, index);
 			return result;
 		}
 	}
@@ -98,19 +98,19 @@ router.post('/session/code', codeLimiter, async (req, res, next) => {
 
 	try {
 		const request = { fqdn: requestFqdn(req), clientAddress: req.ip, cookie: req.headers.cookie };
-		const username = await authelia.getUsername(request);
+		const username = await autheliaUtils.getUsername(request);
 		if (!username) {
 			res.sendStatus(401);
 			return;
 		}
 
-		const { isVerified, cookies, sessionId } = await (recoveryCode ? verifyRecoveryCode({ ...request, username, recoveryCode }) : authelia.verifyCode({ ...request, token: String(code) }));
+		const { isVerified, cookies, sessionId } = await (recoveryCode ? verifyRecoveryCode({ ...request, username, recoveryCode }) : autheliaUtils.verifyCode({ ...request, token: String(code) }));
 		if (!isVerified) {
 			res.sendStatus(401);
 			return;
 		}
 
-		await sessions.create({ sessionId: (sessionId || authelia.getSessionId({ cookie: req.headers.cookie })), username, ipAddress: req.ip, userAgent: req.headers['user-agent'] });
+		await sessionsUtils.create({ sessionId: (sessionId || autheliaUtils.getSessionId({ cookie: req.headers.cookie })), username, ipAddress: req.ip, userAgent: req.headers['user-agent'] });
 		res.setHeader('set-cookie', cookies);
 		res.sendStatus(200);
 	} catch (error) {
@@ -120,14 +120,14 @@ router.post('/session/code', codeLimiter, async (req, res, next) => {
 
 router.delete('/session', async (req, res, next) => {
 	try {
-		const { isEnded, status, cookies } = await authelia.logout({ cookie: req.headers.cookie, fqdn: requestFqdn(req) });
+		const { isEnded, status, cookies } = await autheliaUtils.logout({ cookie: req.headers.cookie, fqdn: requestFqdn(req) });
 		if (!isEnded) {
 			log.error(`Could not end the session: Authelia answered ${status}.`);
 			res.sendStatus(502);
 			return;
 		}
 
-		await sessions.remove({ sessionId: authelia.getSessionId({ cookie: req.headers.cookie }) });
+		await sessionsUtils.remove({ sessionId: autheliaUtils.getSessionId({ cookie: req.headers.cookie }) });
 		// The account cookie is written from a page's own authorization, and the next page will find no
 		// session to describe; this answer only has to carry Authelia's cookies away.
 		res.setHeader('set-cookie', cookies);

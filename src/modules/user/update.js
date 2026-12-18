@@ -2,8 +2,9 @@ import fs from 'fs/promises';
 import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import validator from 'validator';
-import { OWNER_UID } from '../../utils/owner.js';
-import { TWO_FACTOR_GROUP } from '../../utils/two_factor.js';
+import * as ownerUtils from '../../utils/owner.js';
+import * as twoFactorUtils from '../../utils/two_factor.js';
+import * as autheliaUtils from '../../utils/authelia.js';
 
 const isSelfOrAdmin = (socket, config) => {
 	return (socket.isAuthenticated && (socket.isAdmin || socket.username === config?.username));
@@ -21,11 +22,11 @@ const updateUser = async (job, module) => {
 	}
 
 	const authenticatedUser = module.toArray(module.getState('users')).find((user) => { return user.username === job.data.username; });
-	if (authenticatedUser && authenticatedUser.uid !== user.uid && user.uid === OWNER_UID) {
+	if (authenticatedUser && authenticatedUser.uid !== user.uid && user.uid === ownerUtils.OWNER_UID) {
 		throw new Error(`Only the owner can update his own profile.`);
 	}
 
-	const isOwner = (authenticatedUser?.uid === OWNER_UID);
+	const isOwner = (authenticatedUser?.uid === ownerUtils.OWNER_UID);
 
 	await module.updateJobProgress(job, `Updating system user ${config.username}...`);
 	await execa('chfn', ['-f', config.fullname, config.username]);
@@ -41,8 +42,8 @@ const updateUser = async (job, module) => {
 			autheliaUsersConfig.users[config.username].displayname = config.fullname;
 			autheliaUsersConfig.users[config.username].email = config.email;
 			if (isOwner && authenticatedUser.username !== config.username) {
-				const twoFactorGroups = (autheliaUsersConfig.users[config.username].groups || []).filter((group) => { return group === TWO_FACTOR_GROUP; });
-				autheliaUsersConfig.users[config.username].groups = [(config.role === 'admin' ? 'admins' : 'users'), ...twoFactorGroups];
+				const twoFactorGroups = (autheliaUsersConfig.users[config.username].groups || []).filter((group) => { return group === twoFactorUtils.TWO_FACTOR_GROUP; });
+				autheliaUsersConfig.users[config.username].groups = [(config.role === 'admin' ? autheliaUtils.ADMIN_GROUP : 'users'), ...twoFactorGroups];
 			}
 			const updatedYaml = yaml.dump(autheliaUsersConfig, { indent: 2 });
 			await fs.writeFile(module.autheliaUsersFile, updatedYaml, 'utf8');

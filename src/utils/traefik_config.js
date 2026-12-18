@@ -1,13 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import * as yaml from 'js-yaml';
-import { TRAEFIK_DIR } from './pool.js';
+import * as poolUtils from './pool.js';
+import * as appsUtils from './apps.js';
 import { createLog } from './log.js';
 
 const log = createLog('traefik_config');
 
-const TRAEFIK_CONFIG_PATH = `${TRAEFIK_DIR}/config`;
-const TRAEFIK_ENV_PATH = `${TRAEFIK_DIR}/.docker/.env`;
+const TRAEFIK_ENV_PATH = `${poolUtils.TRAEFIK_DIR}/${appsUtils.COMPOSE_DIR}/.env`;
 const IGNORED_FILES = ['traefik.yml', 'local-service.yml'];
 const DISABLED_EXTENSION = '.disabled';
 
@@ -67,11 +67,11 @@ const readAll = async () => {
 	const configs = [];
 	
 	try {
-		if (!fs.existsSync(TRAEFIK_CONFIG_PATH)) {
+		if (!fs.existsSync(poolUtils.TRAEFIK_CONFIG_DIR)) {
 			return configs;
 		}
 		
-		const files = fs.readdirSync(TRAEFIK_CONFIG_PATH);
+		const files = fs.readdirSync(poolUtils.TRAEFIK_CONFIG_DIR);
 		
 		for (const file of files) {
 			const isEnabled = file.endsWith('.yml');
@@ -79,7 +79,7 @@ const readAll = async () => {
 				continue;
 			}
 			
-			const filePath = path.join(TRAEFIK_CONFIG_PATH, file);
+			const filePath = path.join(poolUtils.TRAEFIK_CONFIG_DIR, file);
 			const content = fs.readFileSync(filePath, 'utf8');
 			
 			try {
@@ -241,13 +241,13 @@ const generate = (name, options) => {
 const write = async (name, options) => {
 	try {
 		const yamlContent = generate(name, options);
-		const enabledPath = path.join(TRAEFIK_CONFIG_PATH, `${name}.yml`);
+		const enabledPath = path.join(poolUtils.TRAEFIK_CONFIG_DIR, `${name}.yml`);
 		const disabledPath = `${enabledPath}${DISABLED_EXTENSION}`;
 		const isEnabled = (options.isEnabled !== false);
 		
 		// Ensure directory exists
-		if (!fs.existsSync(TRAEFIK_CONFIG_PATH)) {
-			fs.mkdirSync(TRAEFIK_CONFIG_PATH, { recursive: true });
+		if (!fs.existsSync(poolUtils.TRAEFIK_CONFIG_DIR)) {
+			fs.mkdirSync(poolUtils.TRAEFIK_CONFIG_DIR, { recursive: true });
 		}
 		
 		fs.writeFileSync((isEnabled ? enabledPath : disabledPath), yamlContent, 'utf8');
@@ -266,7 +266,7 @@ const write = async (name, options) => {
  */
 const remove = async (name) => {
 	try {
-		const filePaths = [path.join(TRAEFIK_CONFIG_PATH, `${name}.yml`), path.join(TRAEFIK_CONFIG_PATH, `${name}.yml${DISABLED_EXTENSION}`)];
+		const filePaths = [path.join(poolUtils.TRAEFIK_CONFIG_DIR, `${name}.yml`), path.join(poolUtils.TRAEFIK_CONFIG_DIR, `${name}.yml${DISABLED_EXTENSION}`)];
 		const existingPaths = filePaths.filter((filePath) => { return fs.existsSync(filePath); });
 		existingPaths.forEach((filePath) => { fs.unlinkSync(filePath); });
 		return (existingPaths.length > 0);
@@ -278,7 +278,7 @@ const remove = async (name) => {
 
 const setEnabled = async (name, isEnabled) => {
 	try {
-		const enabledPath = path.join(TRAEFIK_CONFIG_PATH, `${name}.yml`);
+		const enabledPath = path.join(poolUtils.TRAEFIK_CONFIG_DIR, `${name}.yml`);
 		const disabledPath = `${enabledPath}${DISABLED_EXTENSION}`;
 		const [fromPath, toPath] = (isEnabled ? [disabledPath, enabledPath] : [enabledPath, disabledPath]);
 		if (fs.existsSync(fromPath)) {

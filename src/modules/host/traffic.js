@@ -1,6 +1,6 @@
 import dns from 'dns';
 import { execa } from 'execa';
-import { getAddresses } from '../../utils/network.js';
+import * as networkUtils from '../../utils/network.js';
 
 const SNAPSHOT_MAX_AGE_MS = 5000;
 const NAME_MAX_AGE_MS = 5 * 60 * 1000;
@@ -62,7 +62,7 @@ const readFlows = (output) => {
 };
 
 const readNetwork = async () => {
-	const [interfaces, routes] = await Promise.all([getAddresses(), readDefaultRoute()]);
+	const [interfaces, routes] = await Promise.all([networkUtils.getAddresses(), readDefaultRoute()]);
 	const defaultInterface = routes[0]?.dev || null;
 	const ownAddresses = new Set();
 	const localAddresses = [];

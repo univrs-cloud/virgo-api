@@ -1,21 +1,21 @@
 import path from 'path';
 import { lstat, realpath } from 'fs/promises';
-import { NEXTCLOUD_DATASET, NEXTCLOUD_DIR, NEXTCLOUD_DATA_ROOT, NEXTCLOUD_USER_FILES, NEXTCLOUD_GROUP_FOLDERS, NEXTCLOUD_SYSTEM_FOLDERS, NEXTCLOUD_APP_DATA_FOLDER_PREFIX } from './nextcloud.js';
-import { FOLDER_DATASET_PATTERN } from './pool.js';
+import * as nextcloudUtils from './nextcloud.js';
+import * as poolUtils from './pool.js';
 
 const MAX_SELECTION_PATHS = 50000;
 
 const isUserFolder = (name) => {
-	return name !== NEXTCLOUD_GROUP_FOLDERS && !name.startsWith(NEXTCLOUD_APP_DATA_FOLDER_PREFIX) && !NEXTCLOUD_SYSTEM_FOLDERS.includes(name);
+	return name !== nextcloudUtils.NEXTCLOUD_GROUP_FOLDERS && !name.startsWith(nextcloudUtils.NEXTCLOUD_APP_DATA_FOLDER_PREFIX) && !nextcloudUtils.NEXTCLOUD_SYSTEM_FOLDERS.includes(name);
 };
 
 const isUserFilesPath = (relPath) => {
-	if (!relPath.startsWith(`${NEXTCLOUD_DATA_ROOT}/`)) {
+	if (!relPath.startsWith(`${nextcloudUtils.NEXTCLOUD_DATA_ROOT}/`)) {
 		return false;
 	}
 
-	const [top, sub] = relPath.slice(NEXTCLOUD_DATA_ROOT.length + 1).split('/');
-	return isUserFolder(top) && sub === NEXTCLOUD_USER_FILES;
+	const [top, sub] = relPath.slice(nextcloudUtils.NEXTCLOUD_DATA_ROOT.length + 1).split('/');
+	return isUserFolder(top) && sub === nextcloudUtils.NEXTCLOUD_USER_FILES;
 };
 
 const isBrowsable = (target, relPath) => {
@@ -36,11 +36,11 @@ const isInside = (child, folder) => {
 
 const resolveTarget = (dataset) => {
 	if (dataset === undefined || dataset === null || dataset === '') {
-		return { dataset: NEXTCLOUD_DATASET, mountpoint: NEXTCLOUD_DIR, isNextcloud: true };
+		return { dataset: nextcloudUtils.NEXTCLOUD_DATASET, mountpoint: nextcloudUtils.NEXTCLOUD_DIR, isNextcloud: true };
 	}
 
 	const name = String(dataset);
-	if (!FOLDER_DATASET_PATTERN.test(name) || ['.', '..'].includes(name.split('/')[2])) {
+	if (!poolUtils.FOLDER_DATASET_PATTERN.test(name) || ['.', '..'].includes(name.split('/')[2])) {
 		throw new Error('Invalid folder.');
 	}
 

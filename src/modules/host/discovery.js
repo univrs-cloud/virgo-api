@@ -1,10 +1,10 @@
 import { execa } from 'execa';
-import { getNodeId } from '../../utils/node_id.js';
+import * as nodeIdUtils from '../../utils/node_id.js';
+import * as networkUtils from '../../utils/network.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:discovery');
 
-const SERVICE_TYPE = '_univrs._tcp';
 const MIN_RESTART_DELAY_MS = 1000;
 const MAX_RESTART_DELAY_MS = 60000;
 const HEALTHY_AFTER_MS = 30000;
@@ -82,16 +82,15 @@ const serviceKey = (fields) => {
 	return `${fields[1]}|${fields[2]}|${fields[3]}`;
 };
 
-const peers = new Map();
-const keyToId = new Map();
-const lastSeen = new Map();
 let generation = 0;
-
 let watcher = null;
 let restartDelay = MIN_RESTART_DELAY_MS;
 let onChange = null;
 let refreshTimer = null;
 let refreshRequested = false;
+const peers = new Map();
+const keyToId = new Map();
+const lastSeen = new Map();
 
 const publish = () => {
 	onChange?.();
@@ -145,7 +144,7 @@ const watch = async () => {
 	let selfId = null;
 
 	try {
-		selfId = await getNodeId();
+		selfId = await nodeIdUtils.getNodeId();
 	} catch (error) {
 		log.warn(
 			`Discovery is unavailable: ${error.shortMessage || error.message}`
@@ -153,7 +152,7 @@ const watch = async () => {
 		return;
 	}
 
-	const process = execa('avahi-browse', ['-rp', SERVICE_TYPE]);
+	const process = execa('avahi-browse', ['-rp', networkUtils.MDNS_SERVICE_TYPE]);
 
 	watcher = process;
 	generation += 1;

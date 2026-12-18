@@ -11,8 +11,8 @@ const CONTAINERS_DEBOUNCE_MS = 250;
 let containersSnapshot = {};
 let containersTimer = null;
 let startedAtEpoch = 0;
-const startedAtCache = new Map();
 let appsStorageRetry = null;
+const startedAtCache = new Map();
 
 const getContainers = async (module) => {
 	try {

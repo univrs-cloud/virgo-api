@@ -1,6 +1,6 @@
 import DataService from '../../database/data_service.js';
-import { isCoreApp } from '../../utils/core_apps.js';
-import * as sanoid from '../../utils/sanoid.js';
+import * as coreAppsUtils from '../../utils/core_apps.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:snapshots');
@@ -9,8 +9,8 @@ const updateSnapshots = async (job, module) => {
 	const { config } = job.data;
 	const rule = config?.rule;
 	const mode = String(config?.mode ?? '').toLowerCase();
-	if ((mode || !rule) && !sanoid.MODES.includes(mode)) {
-		throw new Error(`Snapshots mode must be one of: ${sanoid.MODES.join(', ')}.`);
+	if ((mode || !rule) && !sanoidUtils.MODES.includes(mode)) {
+		throw new Error(`Snapshots mode must be one of: ${sanoidUtils.MODES.join(', ')}.`);
 	}
 
 	const app = await DataService.getApplication(config?.name);
@@ -18,16 +18,16 @@ const updateSnapshots = async (job, module) => {
 		throw new Error(`App not found.`);
 	}
 
-	if (isCoreApp(app.name)) {
+	if (coreAppsUtils.isCoreApp(app.name)) {
 		throw new Error(`Snapshots of ${app.title} cannot be changed.`);
 	}
 
 	await module.updateJobProgress(job, `Updating ${app.title} snapshots...`);
 	if (mode) {
-		await sanoid.setMode(`${module.appsDataset}/${app.name}`, mode);
+		await sanoidUtils.setMode(`${module.appsDataset}/${app.name}`, mode);
 	}
 	if (rule) {
-		await sanoid.setRule(`${module.appsDataset}/${app.name}`, rule);
+		await sanoidUtils.setRule(`${module.appsDataset}/${app.name}`, rule);
 	}
 	module.eventEmitter.emit('configured:updated');
 	if (rule) {
@@ -39,9 +39,9 @@ const updateSnapshots = async (job, module) => {
 
 const register = (module) => {
 	const hook = { post_snapshot_script: 'virgo snapshots taken', script_timeout: '30' };
-	sanoid.addSection('template_default', hook)
-		.then(() => { return sanoid.setValues('template_default', hook); })
-		.then(() => { return sanoid.removeValues(module.appsDataset, Object.keys(hook)); })
+	sanoidUtils.addSection('template_default', hook)
+		.then(() => { return sanoidUtils.setValues('template_default', hook); })
+		.then(() => { return sanoidUtils.removeValues(module.appsDataset, Object.keys(hook)); })
 		.catch((error) => { log.error(`Could not set the snapshot script: ${error.message}`); });
 };
 

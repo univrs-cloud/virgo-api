@@ -1,27 +1,9 @@
-import { openInternalSocket } from './fleet_proxy.js';
-import { verifyNodeSessionToken, timingSafeEquals } from './node_authz_token.js';
-import {
-	EVENT_TAG,
-	ASSET_TAG,
-	ASSET_CHUNK_SIZE,
-	MAX_MESSAGE_SIZE,
-	encodeEvent,
-	decodeEvent,
-	encodeContinuation,
-	encodeAssetControl,
-	encodeAssetChunk,
-	decodeAssetFrame
-} from './webrtc_frame.js';
+import * as fleetProxyUtils from './fleet_proxy.js';
+import * as nodeAuthzTokenUtils from './node_authz_token.js';
+import * as webrtcFrameUtils from './webrtc_frame.js';
 import DataChannelSendQueue from './data_channel_send_queue.js';
-import { isPrivateAddress } from './private_address.js';
-import {
-	localFetchDispatcher,
-	buildLocalAssetUrl,
-	pickResponseHeaders,
-	resolveDistPath,
-	isCompressible,
-	gzipStream
-} from './local_assets.js';
+import * as privateAddressUtils from './private_address.js';
+import * as localAssetsUtils from './local_assets.js';
 import { createLog } from './log.js';
 
 const log = createLog('webrtc_proxy');
@@ -35,7 +17,6 @@ const ASSET_IDLE_TIMEOUT_MS = 30000;
 const ASSET_WINDOW_CHUNKS = 8;
 
 const PROTOCOL_VERSION = 1;
-const CALL_TIMEOUT_MS = 30_000;
 const MAX_PENDING_ICE_CANDIDATES = 128;
 const FLEET_OFFLINE_GRACE_MS = 60_000;
 const HEARTBEAT_INTERVAL_MS = 15000;
@@ -72,10 +53,10 @@ try {
 	rtc = null;
 }
 
-const sessions = new Map();
 let nextContinuationId = 1;
 let bindAddress = null;
 let fleetOfflineTimer = null;
+const sessions = new Map();
 
 const setBindAddress = (address) => {
 	bindAddress = address || null;
@@ -91,7 +72,7 @@ const isAdvertisableCandidate = (candidate) => {
 
 	const [, address, type] = match;
 	if (type === 'srflx' || type === 'prflx') {
-		return !isPrivateAddress(address);
+		return !privateAddressUtils.isPrivateAddress(address);
 	}
 	return true;
 };
@@ -183,14 +164,14 @@ const startSessionLiveness = (session) => {
 };
 
 const sendEvent = (queue, tag, body) => {
-	const frame = encodeEvent(tag, body);
-	if (frame.length <= MAX_MESSAGE_SIZE) {
+	const frame = webrtcFrameUtils.encodeEvent(tag, body);
+	if (frame.length <= webrtcFrameUtils.MAX_MESSAGE_SIZE) {
 		return queue.enqueue(frame);
 	}
 
 	const cid = nextContinuationId;
 	nextContinuationId = (nextContinuationId + 1) >>> 0 || 1;
-	return queue.enqueueMany(encodeContinuation(cid, frame));
+	return queue.enqueueMany(webrtcFrameUtils.encodeContinuation(cid, frame));
 };
 
 const createEventsChannel = (session, channel) => {
@@ -217,20 +198,20 @@ const createEventsChannel = (session, channel) => {
 			return;
 		}
 
-		const client = openInternalSocket({
+		const client = fleetProxyUtils.openInternalSocket({
 			namespace,
 			remoteUser: session.user?.email || undefined,
 			remoteGroups: session.user?.groups || undefined
 		});
 		if (!client) {
-			sendEvent(queue, EVENT_TAG.STATE, { ns: namespace, ok: false, error: 'Local API host is not loopback' });
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.STATE, { ns: namespace, ok: false, error: 'Local API host is not loopback' });
 			return;
 		}
 
 		const entry = { client, active: !standby, resnapshotting: false };
 		loopbacks.set(namespace, entry);
 		client.on('connect', () => {
-			sendEvent(queue, EVENT_TAG.STATE, {
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.STATE, {
 				ns: namespace,
 				ok: true,
 				phase: entry.active ? 'active' : 'prepared'
@@ -238,11 +219,11 @@ const createEventsChannel = (session, channel) => {
 		});
 		client.on('connect_error', (error) => {
 			loopbacks.delete(namespace);
-			sendEvent(queue, EVENT_TAG.STATE, { ns: namespace, ok: false, error: error?.message || 'Connection failed' });
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.STATE, { ns: namespace, ok: false, error: error?.message || 'Connection failed' });
 		});
 		client.onAny((event, ...args) => {
 			if (entry.active) {
-				sendEvent(queue, EVENT_TAG.EVT, { ns: namespace, event, args });
+				sendEvent(queue, webrtcFrameUtils.EVENT_TAG.EVT, { ns: namespace, event, args });
 			}
 		});
 		client.on('disconnect', () => {
@@ -256,18 +237,18 @@ const createEventsChannel = (session, channel) => {
 				return;
 			}
 			loopbacks.delete(namespace);
-			sendEvent(queue, EVENT_TAG.STATE, { ns: namespace, ok: false });
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.STATE, { ns: namespace, ok: false });
 		});
 	};
 
 	const activateNamespace = (namespace) => {
 		const entry = loopbacks.get(namespace);
 		if (!entry?.client.connected) {
-			sendEvent(queue, EVENT_TAG.STATE, { ns: namespace, ok: false, error: 'Namespace is not prepared' });
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.STATE, { ns: namespace, ok: false, error: 'Namespace is not prepared' });
 			return;
 		}
 		if (entry.active) {
-			sendEvent(queue, EVENT_TAG.STATE, { ns: namespace, ok: true, phase: 'active' });
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.STATE, { ns: namespace, ok: true, phase: 'active' });
 			return;
 		}
 		entry.active = true;
@@ -278,23 +259,23 @@ const createEventsChannel = (session, channel) => {
 	const handleCall = async ({ ns, cid, event, args, timeout }) => {
 		const entry = loopbacks.get(ns);
 		if (!entry?.active || !entry.client.connected) {
-			sendEvent(queue, EVENT_TAG.REPLY, { ns, cid, error: { message: 'Namespace is not active' } });
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.REPLY, { ns, cid, error: { message: 'Namespace is not active' } });
 			return;
 		}
 
 		try {
-			const bounded = Number.isFinite(timeout) ? Math.min(timeout, CALL_TIMEOUT_MS) : CALL_TIMEOUT_MS;
+			const bounded = Number.isFinite(timeout) ? Math.min(timeout, fleetProxyUtils.CALL_TIMEOUT_MS) : fleetProxyUtils.CALL_TIMEOUT_MS;
 			const result = await entry.client.timeout(bounded).emitWithAck(event, ...(Array.isArray(args) ? args : []));
-			sendEvent(queue, EVENT_TAG.REPLY, { ns, cid, result });
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.REPLY, { ns, cid, result });
 		} catch (error) {
-			sendEvent(queue, EVENT_TAG.REPLY, { ns, cid, error: { message: error?.message || 'operation has timed out' } });
+			sendEvent(queue, webrtcFrameUtils.EVENT_TAG.REPLY, { ns, cid, error: { message: error?.message || 'operation has timed out' } });
 		}
 	};
 
 	const dispatch = (frame) => {
 		switch (frame.tag) {
-			case EVENT_TAG.HELLO:
-				sendEvent(queue, EVENT_TAG.HELLO, {
+			case webrtcFrameUtils.EVENT_TAG.HELLO:
+				sendEvent(queue, webrtcFrameUtils.EVENT_TAG.HELLO, {
 					v: PROTOCOL_VERSION,
 					ok: frame.body?.v === PROTOCOL_VERSION
 				});
@@ -305,26 +286,26 @@ const createEventsChannel = (session, channel) => {
 				}
 				startSessionLiveness(session);
 				return;
-			case EVENT_TAG.PING:
-				sendEvent(queue, EVENT_TAG.PONG, {});
+			case webrtcFrameUtils.EVENT_TAG.PING:
+				sendEvent(queue, webrtcFrameUtils.EVENT_TAG.PONG, {});
 				return;
-			case EVENT_TAG.OPEN:
+			case webrtcFrameUtils.EVENT_TAG.OPEN:
 				openNamespace(frame.body?.ns, { standby: Boolean(frame.body?.standby) });
 				return;
-			case EVENT_TAG.ACTIVATE:
+			case webrtcFrameUtils.EVENT_TAG.ACTIVATE:
 				activateNamespace(frame.body?.ns);
 				return;
-			case EVENT_TAG.EVT: {
+			case webrtcFrameUtils.EVENT_TAG.EVT: {
 				const entry = loopbacks.get(frame.body?.ns);
 				if (entry?.active && entry.client.connected) {
 					entry.client.emit(frame.body.event, ...(Array.isArray(frame.body.args) ? frame.body.args : []));
 				}
 				return;
 			}
-			case EVENT_TAG.CALL:
+			case webrtcFrameUtils.EVENT_TAG.CALL:
 				handleCall(frame.body ?? {}).catch(() => {});
 				return;
-			case EVENT_TAG.CLOSE:
+			case webrtcFrameUtils.EVENT_TAG.CLOSE:
 				closeLoopback(frame.body?.ns);
 				return;
 			default:
@@ -367,8 +348,8 @@ const createEventsChannel = (session, channel) => {
 
 		clearTimeout(pending.timer);
 		continuations.delete(frame.cid);
-		const complete = decodeEvent(Buffer.concat(pending.parts));
-		if (complete && complete.tag !== EVENT_TAG.CONT) {
+		const complete = webrtcFrameUtils.decodeEvent(Buffer.concat(pending.parts));
+		if (complete && complete.tag !== webrtcFrameUtils.EVENT_TAG.CONT) {
 			dispatch(complete);
 		}
 	};
@@ -377,11 +358,11 @@ const createEventsChannel = (session, channel) => {
 		try {
 			session.lastInboundAt = Date.now();
 			const buffer = Buffer.isBuffer(message) ? message : Buffer.from(message);
-			const frame = decodeEvent(buffer);
+			const frame = webrtcFrameUtils.decodeEvent(buffer);
 			if (!frame) {
 				return;
 			}
-			if (frame.tag === EVENT_TAG.CONT) {
+			if (frame.tag === webrtcFrameUtils.EVENT_TAG.CONT) {
 				reassemble(frame);
 				return;
 			}
@@ -417,7 +398,7 @@ const createAssetsChannel = (session, channel) => {
 	session.sendQueues.add(queue);
 
 	const send = (tag, requestId, body) => {
-		return queue.enqueue(encodeAssetControl(tag, requestId, body));
+		return queue.enqueue(webrtcFrameUtils.encodeAssetControl(tag, requestId, body));
 	};
 
 	const abortAll = () => {
@@ -439,7 +420,7 @@ const createAssetsChannel = (session, channel) => {
 			return;
 		}
 		request.timer = setTimeout(() => {
-			send(ASSET_TAG.ERR, requestId, { status: 504, message: 'Asset transfer stalled' });
+			send(webrtcFrameUtils.ASSET_TAG.ERR, requestId, { status: 504, message: 'Asset transfer stalled' });
 			request.controller.abort();
 			requests.delete(requestId);
 		}, ASSET_IDLE_TIMEOUT_MS);
@@ -478,12 +459,12 @@ const createAssetsChannel = (session, channel) => {
 		let seq = 0;
 		let pending = Buffer.alloc(0);
 		const flush = async (final) => {
-			while (pending.length >= ASSET_CHUNK_SIZE || (final && pending.length)) {
+			while (pending.length >= webrtcFrameUtils.ASSET_CHUNK_SIZE || (final && pending.length)) {
 				await takeCredit(requestId, request);
-				const size = Math.min(pending.length, ASSET_CHUNK_SIZE);
+				const size = Math.min(pending.length, webrtcFrameUtils.ASSET_CHUNK_SIZE);
 				const slice = Buffer.from(pending.subarray(0, size));
 				pending = pending.subarray(size);
-				if (!queue.enqueue(encodeAssetChunk(requestId, seq, slice))) {
+				if (!queue.enqueue(webrtcFrameUtils.encodeAssetChunk(requestId, seq, slice))) {
 					throw new Error('Asset channel is not writable');
 				}
 				seq += 1;
@@ -514,18 +495,18 @@ const createAssetsChannel = (session, channel) => {
 			return;
 		}
 		if (requests.size >= MAX_CONCURRENT_ASSET_REQUESTS) {
-			send(ASSET_TAG.ERR, requestId, { status: 429, message: 'Too many asset requests' });
+			send(webrtcFrameUtils.ASSET_TAG.ERR, requestId, { status: 429, message: 'Too many asset requests' });
 			return;
 		}
 
 		const assetPath = (typeof body?.path === 'string') ? body.path : '';
-		if (!assetPath.startsWith('/') || !resolveDistPath(assetPath)) {
-			send(ASSET_TAG.ERR, requestId, { status: 400, message: 'Invalid path' });
+		if (!assetPath.startsWith('/') || !localAssetsUtils.resolveDistPath(assetPath)) {
+			send(webrtcFrameUtils.ASSET_TAG.ERR, requestId, { status: 400, message: 'Invalid path' });
 			return;
 		}
-		const url = buildLocalAssetUrl(assetPath);
+		const url = localAssetsUtils.buildLocalAssetUrl(assetPath);
 		if (!url) {
-			send(ASSET_TAG.ERR, requestId, { status: 500, message: 'Local API host is not loopback' });
+			send(webrtcFrameUtils.ASSET_TAG.ERR, requestId, { status: 500, message: 'Local API host is not loopback' });
 			return;
 		}
 
@@ -537,7 +518,7 @@ const createAssetsChannel = (session, channel) => {
 			const response = await fetch(url, {
 				method: 'GET',
 				signal: controller.signal,
-				dispatcher: localFetchDispatcher,
+				dispatcher: localAssetsUtils.localFetchDispatcher,
 				headers: {
 					accept: '*/*',
 					'accept-encoding': 'identity'
@@ -547,26 +528,26 @@ const createAssetsChannel = (session, channel) => {
 				return;
 			}
 			touchRequest(requestId, request);
-			const headers = pickResponseHeaders(response.headers);
+			const headers = localAssetsUtils.pickResponseHeaders(response.headers);
 			const gzip = body.acceptEncoding === 'gzip'
-				&& isCompressible(headers['content-type'], Number(response.headers.get('content-length')));
+				&& localAssetsUtils.isCompressible(headers['content-type'], Number(response.headers.get('content-length')));
 			if (gzip) {
 				headers['content-encoding'] = 'gzip';
 			}
-			send(ASSET_TAG.RES, requestId, {
+			send(webrtcFrameUtils.ASSET_TAG.RES, requestId, {
 				status: response.status,
 				headers
 			});
 			if (response.body) {
-				const stream = gzip ? gzipStream(response.body) : response.body;
+				const stream = gzip ? localAssetsUtils.gzipStream(response.body) : response.body;
 				await pump(requestId, stream.getReader(), controller);
 			}
 			if (requests.has(requestId)) {
-				send(ASSET_TAG.END, requestId, {});
+				send(webrtcFrameUtils.ASSET_TAG.END, requestId, {});
 			}
 		} catch (error) {
 			if (!controller.signal.aborted && requests.has(requestId)) {
-				send(ASSET_TAG.ERR, requestId, { status: 502, message: error.message });
+				send(webrtcFrameUtils.ASSET_TAG.ERR, requestId, { status: 502, message: error.message });
 			}
 		} finally {
 			clearTimeout(request.timer);
@@ -591,18 +572,18 @@ const createAssetsChannel = (session, channel) => {
 		try {
 			session.lastInboundAt = Date.now();
 			const buffer = Buffer.isBuffer(message) ? message : Buffer.from(message);
-			const frame = decodeAssetFrame(buffer);
+			const frame = webrtcFrameUtils.decodeAssetFrame(buffer);
 			if (!frame) {
 				return;
 			}
-			if (frame.tag === ASSET_TAG.REQ) {
+			if (frame.tag === webrtcFrameUtils.ASSET_TAG.REQ) {
 				handleRequest(frame.requestId, frame.body).catch(() => {});
 				return;
 			}
-			if (frame.tag === ASSET_TAG.ABORT) {
+			if (frame.tag === webrtcFrameUtils.ASSET_TAG.ABORT) {
 				handleAbort(frame.requestId);
 			}
-			if (frame.tag === ASSET_TAG.CREDIT) {
+			if (frame.tag === webrtcFrameUtils.ASSET_TAG.CREDIT) {
 				const request = requests.get(frame.requestId);
 				const chunks = frame.body?.chunks;
 				if (request?.flowControl && Number.isInteger(chunks) && chunks > 0 && request.credits + chunks <= ASSET_WINDOW_CHUNKS) {
@@ -667,7 +648,7 @@ const openSession = (fleetSocket, { sessionId, token, iceServers }, { nodeToken,
 		return;
 	}
 
-	const claims = verifyNodeSessionToken(token, { nodeToken, nodeId, sessionId });
+	const claims = nodeAuthzTokenUtils.verifyNodeSessionToken(token, { nodeToken, nodeId, sessionId });
 	if (!claims) {
 		fleetSocket.emit('webrtc:error', { sessionId, message: 'Invalid session token' });
 		return;
@@ -770,7 +751,7 @@ const applyOffer = (fleetSocket, { sessionId, sdp, token }) => {
 		return;
 	}
 
-	if (!timingSafeEquals(token, session.token)) {
+	if (!nodeAuthzTokenUtils.timingSafeEquals(token, session.token)) {
 		fleetSocket.emit('webrtc:error', { sessionId, message: 'Session token mismatch' });
 		closeSession(sessionId);
 		return;

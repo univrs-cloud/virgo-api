@@ -12,13 +12,13 @@ import DataService from '../../database/data_service.js';
 import * as nodeDatabase from '../../database/node.js';
 import * as socket from '../../socket.js';
 import * as discovery from './discovery.js';
-import { getOwnAddress } from '../../utils/network.js';
-import { getNodeId, isNodeId } from '../../utils/node_id.js';
+import * as networkUtils from '../../utils/network.js';
+import * as nodeIdUtils from '../../utils/node_id.js';
 import docker from '../../utils/docker_client.js';
-import { APPS_DIR, TRAEFIK_DIR } from '../../utils/pool.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import * as poolUtils from '../../utils/pool.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import { createLog } from '../../utils/log.js';
-import * as setup from '../../utils/setup_state.js';
+import * as setupStateUtils from '../../utils/setup_state.js';
 
 const log = createLog('host:peer');
 
@@ -31,11 +31,9 @@ const RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 const STALE_CHECK_TIMEOUT_MS = 5000;
 const KEY_PATTERN = /^[0-9a-f]{64}$/;
 const NONCE_PATTERN = /^[0-9a-f]{32}$/;
-const LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 const VERSION_PATTERN = /^[0-9a-z.+-]{1,32}$/i;
-const TRAEFIK_CONFIG_PATH = `${TRAEFIK_DIR}/config`;
 const PEER_ROUTE_PREFIX = 'peer.';
-const PIHOLE_DNSMASQ_PATH = `${APPS_DIR}/pihole/dnsmasq.d`;
+const PIHOLE_DNSMASQ_PATH = `${poolUtils.APPS_DIR}/pihole/dnsmasq.d`;
 const PIHOLE_PEERS_FILE = 'peers.conf';
 const PIHOLE_LABELS = ['com.docker.compose.project=pihole', 'com.docker.compose.service=pihole'];
 const EXTERNAL_EVENTS = ['peer:remove', 'replication:exchange', 'replication:verify', 'replication:pull', 'replication:held', 'replication:status', 'replication:summary', 'cluster:state:pull', 'cluster:state:changed', 'cluster:settings:asset', 'external:link', 'external:forget'];
@@ -65,8 +63,8 @@ const describeVersion = (version) => {
 };
 
 const describeRequest = (request, source) => {
-	const name = (LABEL_PATTERN.test(String(request?.name || '')) ? request.name : 'a node without a valid name');
-	const id = (isNodeId(request?.id) ? request.id : 'no valid id');
+	const name = (networkUtils.DNS_LABEL_PATTERN.test(String(request?.name || '')) ? request.name : 'a node without a valid name');
+	const id = (nodeIdUtils.isNodeId(request?.id) ? request.id : 'no valid id');
 	return `${name} (${id}) at ${source}`;
 };
 
@@ -243,9 +241,9 @@ const describeSelf = async () => {
 	const { virtualIp } = await DataService.getConfiguration();
 	const { clusterDomain } = await getNodeIdentity();
 	return {
-		id: await getNodeId(),
+		id: await nodeIdUtils.getNodeId(),
 		name: (hostModule?.getState('system')?.osInfo?.hostname || ''),
-		address: await getOwnAddress(virtualIp?.address),
+		address: await networkUtils.getOwnAddress(virtualIp?.address),
 		cluster: clusterDomain,
 		version: pkg.version
 	};
@@ -256,7 +254,7 @@ const describeSelf = async () => {
  * the virtual IP, and that address may since have moved here. */
 const ownAddresses = async () => {
 	const { virtualIp } = await DataService.getConfiguration();
-	return [await getOwnAddress(virtualIp?.address), virtualIp?.address].filter(Boolean);
+	return [await networkUtils.getOwnAddress(virtualIp?.address), virtualIp?.address].filter(Boolean);
 };
 
 /** Discovery knows where a peer is right now; the stored address is only where it was when adopted.
@@ -321,7 +319,7 @@ const syncPeerRoutes = async () => {
 		const { hostname, clusterDomain } = await getNodeIdentity();
 		const own = await ownAddresses();
 		const peers = (clusterDomain ? await readConfiguration() : []).filter((peer) => {
-			return LABEL_PATTERN.test(peer.name || '') && peer.address && !own.includes(peer.address);
+			return networkUtils.DNS_LABEL_PATTERN.test(peer.name || '') && peer.address && !own.includes(peer.address);
 		});
 		const wanted = new Map();
 		for (const peer of peers) {
@@ -329,14 +327,14 @@ const syncPeerRoutes = async () => {
 			wanted.set(`${PEER_ROUTE_PREFIX}${id}.yml`, peerRoute(id, peer.name, peer.address, clusterDomain));
 		}
 
-		const files = await fs.readdir(TRAEFIK_CONFIG_PATH);
+		const files = await fs.readdir(poolUtils.TRAEFIK_CONFIG_DIR);
 		for (const file of files.filter((entry) => { return entry.startsWith(PEER_ROUTE_PREFIX) && !wanted.has(entry); })) {
-			await fs.rm(path.join(TRAEFIK_CONFIG_PATH, file), { force: true });
+			await fs.rm(path.join(poolUtils.TRAEFIK_CONFIG_DIR, file), { force: true });
 			log.info(`Removed the route file ${file}.`);
 		}
 
 		for (const [file, content] of wanted) {
-			const filePath = path.join(TRAEFIK_CONFIG_PATH, file);
+			const filePath = path.join(poolUtils.TRAEFIK_CONFIG_DIR, file);
 			if (await fs.readFile(filePath, 'utf8').catch(() => { return null; }) !== content) {
 				await fs.writeFile(filePath, content, 'utf8');
 				log.info(`Wrote the route file ${file}.`);
@@ -351,12 +349,12 @@ const syncPeerRoutes = async () => {
 
 const syncPiholeRecords = async (clusterDomain, hostname, peers) => {
 	try {
-		if (!await holdsVirtualIp() || !await DataService.getApplication('pihole')) {
+		if (!await virtualIpUtils.holdsVirtualIp() || !await DataService.getApplication('pihole')) {
 			return;
 		}
 
 		const { virtualIp } = await DataService.getConfiguration();
-		const address = await getOwnAddress(virtualIp?.address);
+		const address = await networkUtils.getOwnAddress(virtualIp?.address);
 		if (clusterDomain && !address) {
 			return;
 		}
@@ -394,7 +392,7 @@ const refreshPeers = async () => {
 	const updates = new Map();
 	for (const peer of await readConfiguration()) {
 		const node = visible.find((entry) => { return entry.id === peer.id; });
-		const name = (LABEL_PATTERN.test(node?.name || '') ? node.name : peer.name);
+		const name = (networkUtils.DNS_LABEL_PATTERN.test(node?.name || '') ? node.name : peer.name);
 		const address = (node?.address && !own.includes(node.address) ? node.address : peer.address);
 		if (name !== peer.name || address !== peer.address) {
 			log.info(`Adopted node ${peer.name || peer.address} (${peer.id}) is now ${name || address} at ${address}.`);
@@ -561,12 +559,12 @@ const receiveExternalRequest = async (connection, request) => {
 	const self = await describeSelf();
 	const here = (self.name || self.address);
 	const address = clientAddress(connection);
-	const name = (LABEL_PATTERN.test(String(request?.name || '')) ? request.name : address);
-	if (!isNodeId(request?.id) || request.id === self.id || !net.isIPv4(address)) {
+	const name = (networkUtils.DNS_LABEL_PATTERN.test(String(request?.name || '')) ? request.name : address);
+	if (!nodeIdUtils.isNodeId(request?.id) || request.id === self.id || !net.isIPv4(address)) {
 		return refuse('Pairing was refused.');
 	}
 
-	if (!setup.isCompleted()) {
+	if (!setupStateUtils.isCompleted()) {
 		return refuse(`${here} has not finished its own setup yet.`);
 	}
 
@@ -675,7 +673,7 @@ const attachNamespace = () => {
 		}
 
 		if (!peer) {
-			log.info(`Refused a connection from ${clientAddress(connection)}: ${(isNodeId(nodeId) ? `node ${nodeId}` : 'a node without a valid id')} is not adopted or paired here.`);
+			log.info(`Refused a connection from ${clientAddress(connection)}: ${(nodeIdUtils.isNodeId(nodeId) ? `node ${nodeId}` : 'a node without a valid id')} is not adopted or paired here.`);
 			// The caller uses this to tell "you removed me" apart from "I could not reach you", so it
 			// has to say which. It reveals only that an id is not adopted, to someone who already
 			// knows the id.
@@ -693,7 +691,7 @@ const attachNamespace = () => {
 		if (connection.identity.mode === 'pair') {
 			connection.on('pair:request', async (request, reply) => {
 				const source = clientAddress(connection);
-				const requester = (LABEL_PATTERN.test(String(request?.name || '')) ? request.name : source);
+				const requester = (networkUtils.DNS_LABEL_PATTERN.test(String(request?.name || '')) ? request.name : source);
 				const acknowledge = (response) => {
 					log.info(`Pairing request from ${describeRequest(request, source)}: ${(response.status === 'ok' ? 'paired' : response.message)}`);
 					reply(response);
@@ -706,12 +704,12 @@ const attachNamespace = () => {
 					return;
 				}
 
-				if (!setup.isCompleted()) {
+				if (!setupStateUtils.isCompleted()) {
 					acknowledge({ status: 'failed', message: `Pairing was refused: ${self.name || self.address} has not finished its own setup yet.` });
 					return;
 				}
 
-				if (await holdsVirtualIp()) {
+				if (await virtualIpUtils.holdsVirtualIp()) {
 					acknowledge({ status: 'failed', message: `Pairing was refused: ${self.name || self.address} holds the virtual IP, so it adopts other nodes and is never adopted by them.` });
 					return;
 				}
@@ -832,7 +830,7 @@ const attachNamespace = () => {
 
 			const self = await describeSelf();
 			const node = payload?.node;
-			if (!isNodeId(node?.id) || node.id === self.id || !net.isIPv4(String(node.address || '')) || !KEY_PATTERN.test(String(payload.key || ''))) {
+			if (!nodeIdUtils.isNodeId(node?.id) || node.id === self.id || !net.isIPv4(String(node.address || '')) || !KEY_PATTERN.test(String(payload.key || ''))) {
 				log.warn(`Refused external:link from ${sender.name || sender.address}: nothing valid to pair with.`);
 				respond({ status: 'failed', message: 'Nothing to pair with.' });
 				return;
@@ -844,7 +842,7 @@ const attachNamespace = () => {
 				return;
 			}
 
-			const name = (LABEL_PATTERN.test(String(node.name || '')) ? node.name : node.address);
+			const name = (networkUtils.DNS_LABEL_PATTERN.test(String(node.name || '')) ? node.name : node.address);
 			await saveExternalPeer({ id: node.id, name, address: node.address, key: payload.key, role: (connection.identity.external ? 'source' : 'recipient'), linkedBy: sender.id });
 			respond({ status: 'ok', clock: await loadClock() });
 		});
@@ -1230,7 +1228,7 @@ const adopt = async (job, module) => {
 		throw new Error(`${external.name || external.address} is an external backup node. Remove it first to adopt it.`);
 	}
 
-	if (!await holdsVirtualIp()) {
+	if (!await virtualIpUtils.holdsVirtualIp()) {
 		throw new Error('Only the node holding the virtual IP can adopt other nodes.');
 	}
 
@@ -1305,7 +1303,7 @@ const adoptExternal = async (job, module) => {
 		throw new Error(`${address} is this node.`);
 	}
 
-	if (!await holdsVirtualIp()) {
+	if (!await virtualIpUtils.holdsVirtualIp()) {
 		throw new Error('Only the node holding the virtual IP can adopt an external backup node.');
 	}
 
@@ -1324,8 +1322,8 @@ const adoptExternal = async (job, module) => {
 	await reportProgress(job, module, `Connecting to ${address}...`);
 	const response = await requestExternal(address, self, () => { return reportProgress(job, module, `Waiting for ${address} to accept...`); });
 	const node = (response.node || {});
-	const name = (LABEL_PATTERN.test(String(node.name || '')) ? node.name : address);
-	if (!isNodeId(node.id) || node.id === self.id || !KEY_PATTERN.test(String(response.key || ''))) {
+	const name = (networkUtils.DNS_LABEL_PATTERN.test(String(node.name || '')) ? node.name : address);
+	if (!nodeIdUtils.isNodeId(node.id) || node.id === self.id || !KEY_PATTERN.test(String(response.key || ''))) {
 		throw new Error(`${address} sent an answer that could not be used.`);
 	}
 
@@ -1511,7 +1509,7 @@ const reconcilePeers = async (peer) => {
 	const listed = (answer.peers || []).map((entry) => { return entry.id; });
 	await confirmRemovals(peer.id, (await readRemoved()).map((entry) => { return entry.id; }).filter((id) => { return !listed.includes(id); }));
 
-	if (!await holdsVirtualIp()) {
+	if (!await virtualIpUtils.holdsVirtualIp()) {
 		return;
 	}
 

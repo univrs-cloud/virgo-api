@@ -1,17 +1,8 @@
 import { io as ioClient } from 'socket.io-client';
-import * as proxyCredential from './proxy_credential.js';
-import {
-	HTTP_CHUNK_SIZE,
-	localFetchDispatcher,
-	localTlsOptions,
-	localBaseUrl,
-	pickResponseHeaders,
-	resolveDistPath,
-	buildLocalAssetUrl,
-	isCompressible,
-	gzipStream
-} from './local_assets.js';
-import { OWNER_NAME } from './owner.js';
+import * as proxyCredentialUtils from './proxy_credential.js';
+import * as localAssetsUtils from './local_assets.js';
+import * as ownerUtils from './owner.js';
+import * as autheliaUtils from './authelia.js';
 
 const activeHttpRequests = new Map();
 const CALL_TIMEOUT_MS = 30_000;
@@ -61,8 +52,8 @@ const emitChunkedBody = async (reader, ackGate) => {
 			pending = Buffer.concat([pending, Buffer.from(value)]);
 		}
 
-		while (pending.length >= HTTP_CHUNK_SIZE || (done && pending.length > 0)) {
-			const chunkSize = done ? pending.length : HTTP_CHUNK_SIZE;
+		while (pending.length >= localAssetsUtils.HTTP_CHUNK_SIZE || (done && pending.length > 0)) {
+			const chunkSize = done ? pending.length : localAssetsUtils.HTTP_CHUNK_SIZE;
 			const chunk = Buffer.from(pending.subarray(0, chunkSize));
 			pending = pending.subarray(chunkSize);
 			if (chunk.length === 0) {
@@ -82,13 +73,13 @@ const handleHttpRequest = async (socket, { requestId, method = 'GET', path: asse
 		return;
 	}
 
-	const target = resolveDistPath(assetPath || '/index.html');
+	const target = localAssetsUtils.resolveDistPath(assetPath || '/index.html');
 	if (!target) {
 		socket.emit('proxy:http:error', { requestId, status: 400, message: 'Invalid path' });
 		return;
 	}
 
-	const url = buildLocalAssetUrl(assetPath || '/index.html');
+	const url = localAssetsUtils.buildLocalAssetUrl(assetPath || '/index.html');
 	if (!url) {
 		socket.emit('proxy:http:error', { requestId, status: 500, message: 'Local API host is not loopback' });
 		return;
@@ -102,7 +93,7 @@ const handleHttpRequest = async (socket, { requestId, method = 'GET', path: asse
 		const response = await fetch(url, {
 			method,
 			signal: abortController.signal,
-			dispatcher: localFetchDispatcher,
+			dispatcher: localAssetsUtils.localFetchDispatcher,
 			headers: {
 				accept: '*/*',
 				'accept-encoding': 'identity'
@@ -113,9 +104,9 @@ const handleHttpRequest = async (socket, { requestId, method = 'GET', path: asse
 			return;
 		}
 
-		const headers = pickResponseHeaders(response.headers);
+		const headers = localAssetsUtils.pickResponseHeaders(response.headers);
 		const gzip = acceptEncoding === 'gzip'
-			&& isCompressible(headers['content-type'], Number(response.headers.get('content-length')));
+			&& localAssetsUtils.isCompressible(headers['content-type'], Number(response.headers.get('content-length')));
 		if (gzip) {
 			headers['content-encoding'] = 'gzip';
 		}
@@ -130,7 +121,7 @@ const handleHttpRequest = async (socket, { requestId, method = 'GET', path: asse
 			return;
 		}
 
-		await emitChunkedBody((gzip ? gzipStream(response.body) : response.body).getReader(), ackGate);
+		await emitChunkedBody((gzip ? localAssetsUtils.gzipStream(response.body) : response.body).getReader(), ackGate);
 		if (socket.connected) {
 			socket.emit('proxy:http:end', { requestId });
 		}
@@ -154,8 +145,8 @@ const abortHttpRequest = ({ requestId } = {}) => {
 	activeHttpRequests.delete(requestId);
 };
 
-const openInternalSocket = ({ namespace, remoteUser = OWNER_NAME, remoteGroups = ['admins'] }) => {
-	const base = localBaseUrl();
+const openInternalSocket = ({ namespace, remoteUser = ownerUtils.OWNER_USERNAME, remoteGroups = [autheliaUtils.ADMIN_GROUP] }) => {
+	const base = localAssetsUtils.localBaseUrl();
 	if (!base) {
 		return null;
 	}
@@ -164,11 +155,11 @@ const openInternalSocket = ({ namespace, remoteUser = OWNER_NAME, remoteGroups =
 		path: '/api',
 		transports: ['websocket'],
 		reconnection: false,
-		...localTlsOptions,
+		...localAssetsUtils.localTlsOptions,
 		auth: {
 			// Proof that this connection is the node's own proxy rather than something else that can
 			// reach the port; the account beside it is only believed on the strength of it.
-			secret: proxyCredential.getSecret(),
+			secret: proxyCredentialUtils.getSecret(),
 			'remote-user': remoteUser,
 			'remote-groups': remoteGroups
 		}
@@ -274,6 +265,7 @@ const attachHandlers = (fleetSocket) => {
 };
 
 export {
+	CALL_TIMEOUT_MS,
 	attachHandlers,
 	openInternalSocket
 };

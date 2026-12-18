@@ -5,8 +5,8 @@ import { execa } from 'execa';
 import ini from 'ini';
 import BaseModule from '../base.js';
 import BackupDisk from '../../utils/backup_disk.js';
-import * as sanoid from '../../utils/sanoid.js';
-import { SHARES_CONFIG_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET, REPLICA_PROPERTY, PARENT_DATASETS } from '../../utils/pool.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('share');
@@ -14,12 +14,12 @@ const log = createLog('share');
 class ShareModule extends BaseModule {
 	#configurationFiles = [
 		'/etc/samba/smb.conf',
-		SHARES_CONFIG_DIR
+		poolUtils.SHARES_CONFIG_DIR
 	];
-	#foldersConf = `${SHARES_CONFIG_DIR}/folders.conf`;
-	#backupDisksConf = `${SHARES_CONFIG_DIR}/time_capsule.conf`;
-	#foldersDataset = FOLDERS_DATASET;
-	#backupDisksDataset = BACKUP_DISKS_DATASET;
+	#foldersConf = `${poolUtils.SHARES_CONFIG_DIR}/folders.conf`;
+	#backupDisksConf = `${poolUtils.SHARES_CONFIG_DIR}/time_capsule.conf`;
+	#foldersDataset = poolUtils.FOLDERS_DATASET;
+	#backupDisksDataset = poolUtils.BACKUP_DISKS_DATASET;
 	#shareLabels = { folder: 'Folder', backupDisk: 'Backup disk' };
 	constructor() {
 		super('share');
@@ -166,7 +166,7 @@ class ShareModule extends BaseModule {
 	}
 
 	async #getZfsDatasets() {
-		const { stdout: zfsList } = await execa('zfs', ['list', '-o', `name,mountpoint,used,available,referenced,refquota,usedbydataset,usedbysnapshots,logicalused,${REPLICA_PROPERTY}`, '-j', '--json-int']);
+		const { stdout: zfsList } = await execa('zfs', ['list', '-o', `name,mountpoint,used,available,referenced,refquota,usedbydataset,usedbysnapshots,logicalused,${poolUtils.REPLICA_PROPERTY}`, '-j', '--json-int']);
 		const datasets = JSON.parse(zfsList || '{}')?.datasets || {};
 		return Object.values(datasets).map((dataset) => {
 			const props = dataset.properties || {};
@@ -180,7 +180,7 @@ class ShareModule extends BaseModule {
 				usedbydataset: props.usedbydataset?.value ?? null,
 				usedbysnapshots: props.usedbysnapshots?.value ?? null,
 				logicalused: props.logicalused?.value ?? null,
-				replicaOf: ([undefined, '-'].includes(props[REPLICA_PROPERTY]?.value) ? null : props[REPLICA_PROPERTY].value)
+				replicaOf: ([undefined, '-'].includes(props[poolUtils.REPLICA_PROPERTY]?.value) ? null : props[poolUtils.REPLICA_PROPERTY].value)
 			};
 		});
 	}
@@ -223,7 +223,7 @@ class ShareModule extends BaseModule {
 			const snapshotDatasets = Object.values(shares)
 				.map((value) => { return datasetByMountpoint.get(value['path'])?.name; })
 				.filter((dataset) => { return this.isFolderDataset(dataset) || this.isBackupDiskDataset(dataset); });
-			const snapshotPolicies = await sanoid.getPolicies(snapshotDatasets);
+			const snapshotPolicies = await sanoidUtils.getPolicies(snapshotDatasets);
 
 			let promises = Object.entries(shares).map(async ([name, value]) => {
 				let share = {
@@ -267,7 +267,7 @@ class ShareModule extends BaseModule {
 						};
 					} else if (value['path']) {
 						const parent = findParentDataset(value['path']);
-						share.hasDataset = Boolean(parent && !PARENT_DATASETS.includes(parent.name));
+						share.hasDataset = Boolean(parent && !poolUtils.PARENT_DATASETS.includes(parent.name));
 						share.replicaOf = (share.hasDataset ? parent.replicaOf : null);
 						const projectspace = projectspaceByPath.get(value['path']) ?? null;
 						const projectspaceUsed = (projectspace !== null && parent ? projectspaceUsageByDataset.get(parent.name)?.get(projectspace) : undefined);

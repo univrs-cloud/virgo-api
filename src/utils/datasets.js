@@ -1,15 +1,15 @@
 import { execa } from 'execa';
-import { APPS_DATASET, REPLICATED_PARENTS, PARENT_DATASETS, SCOPE_PROPERTY, NODE_SCOPE, REPLICA_PROPERTY } from './pool.js';
+import * as poolUtils from './pool.js';
 
 const readNodeApps = async () => {
-	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', '-r', '-d', '1', SCOPE_PROPERTY, APPS_DATASET], { reject: false });
+	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', '-r', '-d', '1', poolUtils.SCOPE_PROPERTY, poolUtils.APPS_DATASET], { reject: false });
 	if (exitCode !== 0) {
 		return [];
 	}
 
 	return Object.values(JSON.parse(zfsGet || '{}')?.datasets || {}).filter((dataset) => {
-		return dataset.name !== APPS_DATASET && dataset.properties?.[SCOPE_PROPERTY]?.value?.toLowerCase() === NODE_SCOPE;
-	}).map((dataset) => { return dataset.name.slice(APPS_DATASET.length + 1).toLowerCase(); });
+		return dataset.name !== poolUtils.APPS_DATASET && dataset.properties?.[poolUtils.SCOPE_PROPERTY]?.value?.toLowerCase() === poolUtils.NODE_SCOPE;
+	}).map((dataset) => { return dataset.name.slice(poolUtils.APPS_DATASET.length + 1).toLowerCase(); });
 };
 
 const isNodeApp = async (name) => {
@@ -17,13 +17,13 @@ const isNodeApp = async (name) => {
 };
 
 const listReplicas = async () => {
-	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${REPLICA_PROPERTY}`, ...REPLICATED_PARENTS], { reject: false });
+	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-d', '1', '-o', `name,${poolUtils.REPLICA_PROPERTY}`, ...poolUtils.REPLICATED_PARENTS], { reject: false });
 	if (exitCode !== 0) {
 		return [];
 	}
 
 	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).filter((dataset) => {
-		const source = dataset.properties?.[REPLICA_PROPERTY]?.value;
+		const source = dataset.properties?.[poolUtils.REPLICA_PROPERTY]?.value;
 		return (Boolean(source) && source !== '-');
 	}).map((dataset) => { return dataset.name; });
 };
@@ -31,7 +31,7 @@ const listReplicas = async () => {
 const readMountpoints = async () => {
 	const { stdout: zfsList } = await execa('zfs', ['list', '-j', '-o', 'name,mountpoint,mounted']);
 	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).filter((dataset) => {
-		return !PARENT_DATASETS.includes(dataset.name);
+		return !poolUtils.PARENT_DATASETS.includes(dataset.name);
 	}).map((dataset) => {
 		return { name: dataset.name, mountpoint: dataset.properties?.mountpoint?.value, isMounted: dataset.properties?.mounted?.value === 'yes' };
 	});

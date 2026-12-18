@@ -6,29 +6,24 @@ import * as yaml from 'js-yaml';
 import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
-import { IMAGES_PROPERTY } from '../../utils/pool.js';
+import * as poolUtils from '../../utils/pool.js';
+import * as appsUtils from '../../utils/apps.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:rollback');
 
 const OVERRIDE_FILE = 'docker-compose.override.yml';
-const MANIFEST_ACCEPT = [
-	'application/vnd.docker.distribution.manifest.list.v2+json',
-	'application/vnd.oci.image.index.v1+json',
-	'application/vnd.docker.distribution.manifest.v2+json',
-	'application/vnd.oci.image.manifest.v1+json'
-].join(',');
 
 const getServiceImageDigests = async (dataset, snapshotName, title) => {
 	const snapshot = `${dataset}@${snapshotName}`;
-	const { stdout: zfsGet, exitCode: snapshotExists } = await execa('zfs', ['get', '-j', IMAGES_PROPERTY, snapshot], { reject: false });
+	const { stdout: zfsGet, exitCode: snapshotExists } = await execa('zfs', ['get', '-j', poolUtils.IMAGES_PROPERTY, snapshot], { reject: false });
 	if (snapshotExists !== 0) {
 		throw new Error(`${title} snapshot not found.`);
 	}
 
 	let serviceImageDigests;
 	try {
-		serviceImageDigests = JSON.parse(JSON.parse(zfsGet || '{}')?.datasets?.[snapshot]?.properties?.[IMAGES_PROPERTY]?.value);
+		serviceImageDigests = JSON.parse(JSON.parse(zfsGet || '{}')?.datasets?.[snapshot]?.properties?.[poolUtils.IMAGES_PROPERTY]?.value);
 	} catch (error) {
 		throw new Error(`${title} was not rolled back: the snapshot has no record of the image versions the app ran then.`);
 	}
@@ -78,7 +73,7 @@ const discard = async (response) => {
 const isAvailable = async (repository, digest) => {
 	const { registry, repoPath } = parseRepository(repository);
 	const registryBase = `https://${registry}`;
-	const headers = { Accept: MANIFEST_ACCEPT };
+	const headers = { Accept: appsUtils.MANIFEST_ACCEPT };
 	const challengeResponse = await fetch(`${registryBase}/v2/`);
 	await discard(challengeResponse);
 	const wwwAuth = challengeResponse.headers.get('WWW-Authenticate') || '';

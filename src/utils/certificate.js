@@ -5,14 +5,13 @@ import { Resolver } from 'dns/promises';
 import * as yaml from 'js-yaml';
 import config from '../../config.js';
 import docker from './docker_client.js';
-import * as traefikConfig from './traefik_config.js';
-import { TRAEFIK_DIR } from './pool.js';
+import * as traefikConfigUtils from './traefik_config.js';
+import * as poolUtils from './pool.js';
 import { createLog } from './log.js';
 
 const log = createLog('certificate');
 
-const TRAEFIK_CONFIG_PATH = `${TRAEFIK_DIR}/config`;
-const ACME_STORE = { le: `${TRAEFIK_DIR}/letsencrypt/acme.json`, ledns: `${TRAEFIK_DIR}/letsencrypt/acme-dns.json` };
+const ACME_STORE = { le: `${poolUtils.TRAEFIK_DIR}/letsencrypt/acme.json`, ledns: `${poolUtils.TRAEFIK_DIR}/letsencrypt/acme-dns.json` };
 const PUBLIC_RESOLVERS = ['1.1.1.1', '8.8.8.8'];
 const RESOLVE_TIMEOUT_MS = 5000;
 const TRAEFIK_LABELS = ['com.docker.compose.project=traefik', 'com.docker.compose.service=traefik'];
@@ -157,8 +156,8 @@ const getReason = (fqdn, status, acmeError) => {
 };
 
 const read = async () => {
-	const fqdn = traefikConfig.getDomain();
-	const resolver = traefikConfig.getCertresolver();
+	const fqdn = traefikConfigUtils.getDomain();
+	const resolver = traefikConfigUtils.getCertresolver();
 	const status = await getStatus(fqdn, resolver);
 	const acmeError = (status.toLowerCase() === 'pending' ? await readAcmeError(fqdn) : null);
 	return {
@@ -214,11 +213,11 @@ const parseHosts = (rule) => {
 };
 
 const readFileRouterHosts = async () => {
-	const files = await fs.readdir(TRAEFIK_CONFIG_PATH).catch(() => { return []; });
+	const files = await fs.readdir(poolUtils.TRAEFIK_CONFIG_DIR).catch(() => { return []; });
 	const hosts = [];
 	for (const file of files.filter((file) => { return file.endsWith('.yml'); })) {
 		try {
-			const doc = yaml.load(await fs.readFile(path.join(TRAEFIK_CONFIG_PATH, file), 'utf8'));
+			const doc = yaml.load(await fs.readFile(path.join(poolUtils.TRAEFIK_CONFIG_DIR, file), 'utf8'));
 			const routers = [...Object.values(doc?.http?.routers || {}), ...Object.values(doc?.tcp?.routers || {})];
 			for (const router of routers) {
 				const isRequested = Boolean(router?.tls?.certResolver);
@@ -232,12 +231,12 @@ const readFileRouterHosts = async () => {
 };
 
 const readRouterHosts = async () => {
-	const fqdn = traefikConfig.getDomain()?.toLowerCase();
-	const clusterDomain = traefikConfig.getClusterDomain()?.toLowerCase();
-	const resolver = traefikConfig.getCertresolver();
+	const fqdn = traefikConfigUtils.getDomain()?.toLowerCase();
+	const clusterDomain = traefikConfigUtils.getClusterDomain()?.toLowerCase();
+	const resolver = traefikConfigUtils.getCertresolver();
 	const hosts = [fqdn, clusterDomain].filter(Boolean).map((host) => { return { host, user: { type: 'node' }, isRequested: Boolean(resolver) }; });
 
-	for (const shortcut of await traefikConfig.readAll()) {
+	for (const shortcut of await traefikConfigUtils.readAll()) {
 		if (shortcut.isEnabled && shortcut.subdomain && clusterDomain) {
 			hosts.push({ host: `${shortcut.subdomain.toLowerCase()}.${clusterDomain}`, user: { type: 'shortcut', name: shortcut.name }, isRequested: resolver.toLowerCase() === 'le' });
 		}

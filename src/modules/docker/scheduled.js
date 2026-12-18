@@ -3,16 +3,11 @@ import path from 'path';
 import * as yaml from 'js-yaml';
 import camelcaseKeys from 'camelcase-keys';
 import docker from '../../utils/docker_client.js';
+import * as appsUtils from '../../utils/apps.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:scheduled');
 
-const MANIFEST_ACCEPT = [
-	'application/vnd.docker.distribution.manifest.list.v2+json',
-	'application/vnd.oci.image.index.v1+json',
-	'application/vnd.docker.distribution.manifest.v2+json',
-	'application/vnd.oci.image.manifest.v1+json'
-].join(',');
 
 const parseImageRef = (image) => {
 	let remaining = image;
@@ -110,7 +105,7 @@ const getRegistryManifest = async (image, knownDigests) => {
 		}
 
 		// Step 2: HEAD the manifest — cheap, returns digest in response header
-		const headers = { Accept: MANIFEST_ACCEPT };
+		const headers = { Accept: appsUtils.MANIFEST_ACCEPT };
 		if (authHeader) {
 			headers.Authorization = authHeader;
 		}

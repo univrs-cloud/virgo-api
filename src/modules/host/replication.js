@@ -1,15 +1,14 @@
 import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
-import * as sanoid from '../../utils/sanoid.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { isNodeApp, listReplicas } from '../../utils/datasets.js';
-import { POOL_NAME, APPS_DATASET, REPLICA_PROPERTY, REPLICATED_PARENTS } from '../../utils/pool.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as datasetsUtils from '../../utils/datasets.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:replication');
 
 const SSH_CONFIG_PATH = '/etc/virgo-replication/ssh_config';
-const REPLICAS_DATASET = `${POOL_NAME}/replicas`;
 const NAME_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const SIZE_PATTERN = /\(~ ([0-9.]+) (KB|MB|GB)(?: remaining)?\)/;
 const SIZE_UNITS = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
@@ -24,16 +23,16 @@ const SUMMARY_REFRESH_MS = 5 * 60000;
 const SUMMARY_SILENCE_MS = 15 * 60000;
 
 let hostModule = null;
+let isHolder = null;
+let isPromoting = false;
 let checking = false;
 let checkAgain = false;
+let receivedQueue = Promise.resolve();
 const transfers = new Map();
 const pulling = new Map();
 const newestSnapshots = new Map();
 const sentSummaries = new Map();
 const unreachableTargets = new Set();
-let isHolder = null;
-let isPromoting = false;
-let receivedQueue = Promise.resolve();
 
 const markReachable = (nodeId, name) => {
 	if (unreachableTargets.delete(nodeId)) {
@@ -57,7 +56,7 @@ const isReplicableDataset = (dataset) => {
 		return false;
 	}
 
-	const parent = REPLICATED_PARENTS.find((entry) => { return dataset.startsWith(`${entry}/`); });
+	const parent = poolUtils.REPLICATED_PARENTS.find((entry) => { return dataset.startsWith(`${entry}/`); });
 	const name = (parent ? dataset.slice(parent.length + 1) : '');
 	return (Boolean(parent) && NAME_PATTERN.test(name));
 };
@@ -280,7 +279,7 @@ const check = async () => {
 			const records = await readRecords();
 			const nodes = await readNodes();
 			const datasets = [...new Set(targets.map((target) => { return target.dataset; }))];
-			const policies = await sanoid.getPolicies(datasets);
+			const policies = await sanoidUtils.getPolicies(datasets);
 			const now = Date.now();
 			for (const target of targets) {
 				const key = keyOf(target.dataset, target.nodeId);
@@ -350,11 +349,11 @@ const restoreRecord = async (dataset, node) => {
 const toggleReplication = async (job, module) => {
 	const { dataset, nodeId } = job.data.config;
 	const isEnabled = (job.data.config.isEnabled === true);
-	if (!isReplicableDataset(dataset) || (dataset.startsWith(`${APPS_DATASET}/`) && await isNodeApp(dataset.slice(APPS_DATASET.length + 1))) || await readProperty(dataset, REPLICA_PROPERTY) !== '-') {
+	if (!isReplicableDataset(dataset) || (dataset.startsWith(`${poolUtils.APPS_DATASET}/`) && await datasetsUtils.isNodeApp(dataset.slice(poolUtils.APPS_DATASET.length + 1))) || await readProperty(dataset, poolUtils.REPLICA_PROPERTY) !== '-') {
 		throw new Error('This cannot be replicated.');
 	}
 
-	if (dataset.startsWith(`${APPS_DATASET}/`) && !await DataService.hasApplication(dataset.slice(APPS_DATASET.length + 1))) {
+	if (dataset.startsWith(`${poolUtils.APPS_DATASET}/`) && !await DataService.hasApplication(dataset.slice(poolUtils.APPS_DATASET.length + 1))) {
 		throw new Error('Apps not installed through this node cannot be replicated.');
 	}
 
@@ -420,7 +419,7 @@ const report = async (peer, dataset, status) => {
 };
 
 const localDatasetOf = (peer, isExternal, dataset) => {
-	return (isExternal ? `${REPLICAS_DATASET}/${peer.id}/${dataset.slice(POOL_NAME.length + 1)}` : dataset);
+	return (isExternal ? `${poolUtils.REPLICAS_DATASET}/${peer.id}/${dataset.slice(poolUtils.POOL_NAME.length + 1)}` : dataset);
 };
 
 const transfer = async (peer, isExternal, dataset, running) => {
@@ -437,7 +436,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			await execa('zfs', ['create', '-p', '-o', 'canmount=off', parent]);
 		}
 
-		if (!isExternal && (await holdsVirtualIp() || isPromoting)) {
+		if (!isExternal && (await virtualIpUtils.holdsVirtualIp() || isPromoting)) {
 			log.warn(`Did not replicate ${dataset} from ${peer.name || peer.address}: this node took over the virtual IP.`);
 			return;
 		}
@@ -448,7 +447,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			`--sshconfig=${SSH_CONFIG_PATH}`,
 			'--pv-options=-n -b',
 			'--sendoptions=p',
-			`--recvoptions=${[...(isExternal ? ['u', 'o canmount=noauto'] : []), `o ${REPLICA_PROPERTY}=${peer.id}`].join(' ')}`,
+			`--recvoptions=${[...(isExternal ? ['u', 'o canmount=noauto'] : []), `o ${poolUtils.REPLICA_PROPERTY}=${peer.id}`].join(' ')}`,
 			`${peer.id}:${dataset}`,
 			local
 		], { reject: false, detached: true });
@@ -478,8 +477,20 @@ const transfer = async (peer, isExternal, dataset, running) => {
 		const { exitCode } = await subprocess;
 		await reporting;
 		if (exitCode === 0) {
+			const receivedSnapshots = await readSnapshots(local);
+			const appUpdateSnapshots = receivedSnapshots.filter((snapshot) => { return snapshot.name.startsWith(poolUtils.APP_UPDATE_SNAPSHOT_PREFIX); });
+			const destroyedSnapshots = new Set();
+			for (const snapshot of appUpdateSnapshots.slice(0, -1)) {
+				const { exitCode: destroyExitCode, stderr } = await execa('zfs', ['destroy', '-r', `${local}@${snapshot.name}`], { reject: false });
+				if (destroyExitCode === 0) {
+					destroyedSnapshots.add(snapshot.name);
+				} else {
+					log.warn(`Could not remove the old update snapshot ${local}@${snapshot.name}: ${stderr}`);
+				}
+			}
+
 			hostModule.eventEmitter.emit('replication:received');
-			const snapshots = await readSnapshots(local);
+			const snapshots = receivedSnapshots.filter((snapshot) => { return !destroyedSnapshots.has(snapshot.name); });
 			await report(peer, dataset, { state: 'succeeded', lastSnapshot: (snapshots.at(-1)?.name || ''), oldestSnapshotAt: (snapshots[0]?.createdAt || null) });
 			return;
 		}
@@ -505,19 +516,19 @@ const pull = async (peer, isExternal, payload) => {
 		return { status: 'failed', message: 'That cannot be replicated.' };
 	}
 
-	if (!isExternal && await holdsVirtualIp()) {
+	if (!isExternal && await virtualIpUtils.holdsVirtualIp()) {
 		return { status: 'failed', message: 'This node holds the virtual IP and takes no replication from the cluster.' };
 	}
 
 	const local = localDatasetOf(peer, isExternal, dataset);
-	const owner = await readProperty(local, REPLICA_PROPERTY);
+	const owner = await readProperty(local, poolUtils.REPLICA_PROPERTY);
 	if (owner !== null && owner !== peer.id) {
 		if (isExternal) {
 			return { status: 'failed', message: 'This node already has its own data with the same name.' };
 		}
 
 		log.warn(`${local} becomes a replica of ${peer.name || peer.address}, which holds the virtual IP; changes made here since the last common snapshot are dropped.`);
-		await execa('zfs', ['set', `${REPLICA_PROPERTY}=${peer.id}`, local]);
+		await execa('zfs', ['set', `${poolUtils.REPLICA_PROPERTY}=${peer.id}`, local]);
 	}
 
 	const key = keyOf(dataset, peer.id);
@@ -537,7 +548,7 @@ const held = async (peer, isExternal, payload) => {
 	}
 
 	const local = localDatasetOf(peer, isExternal, dataset);
-	if (await readProperty(local, REPLICA_PROPERTY) !== peer.id) {
+	if (await readProperty(local, poolUtils.REPLICA_PROPERTY) !== peer.id) {
 		return { status: 'ok', lastSnapshot: null, oldestSnapshotAt: null };
 	}
 
@@ -561,7 +572,7 @@ const stopClusterTransfers = async () => {
 const promoteReplicas = async () => {
 	isPromoting = true;
 	await stopClusterTransfers();
-	const replicas = await listReplicas();
+	const replicas = await datasetsUtils.listReplicas();
 	if (!replicas.length) {
 		return;
 	}
@@ -575,11 +586,11 @@ const promoteReplicas = async () => {
 				await execa('zfs', ['receive', '-A', dataset]);
 			}
 
-			await execa('zfs', ['inherit', REPLICA_PROPERTY, dataset]);
+			await execa('zfs', ['inherit', poolUtils.REPLICA_PROPERTY, dataset]);
 			const policy = policies.find((entry) => { return entry?.dataset === dataset; });
-			await sanoid.setMode(dataset, (sanoid.MODES.includes(policy?.mode) ? policy.mode : 'enabled'));
+			await sanoidUtils.setMode(dataset, (sanoidUtils.MODES.includes(policy?.mode) ? policy.mode : 'enabled'));
 			if (policy?.mode !== 'disabled' && policy?.rule) {
-				await sanoid.setRule(dataset, policy.rule);
+				await sanoidUtils.setRule(dataset, policy.rule);
 			}
 		} catch (error) {
 			log.error(`Could not make ${dataset} this node's own:`, error);
@@ -591,7 +602,7 @@ const promoteReplicas = async () => {
 };
 
 const followVirtualIp = async () => {
-	const holds = await holdsVirtualIp();
+	const holds = await virtualIpUtils.holdsVirtualIp();
 	if (holds && isHolder === false) {
 		try {
 			await promoteReplicas();
@@ -646,7 +657,7 @@ const replicateNow = async (dataset, nodeId, timeoutMs) => {
 
 const register = (module) => {
 	hostModule = module;
-	holdsVirtualIp().then((holds) => { isHolder = holds; });
+	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
 	forgetRemovedNodes().then(check);
 	module.addJobSchedule(
 		'host:replications:check',

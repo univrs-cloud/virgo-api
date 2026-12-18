@@ -1,9 +1,9 @@
 import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
-import * as sanoid from '../../utils/sanoid.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { listReplicas } from '../../utils/datasets.js';
-import { SCOPE_PROPERTY, NODE_SCOPE, REPLICATED_PARENTS } from '../../utils/pool.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as datasetsUtils from '../../utils/datasets.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:snapshot_rules');
@@ -13,7 +13,7 @@ let hostModule = null;
 
 const loadRules = async (module) => {
 	try {
-		module.setState('snapshotRules', await sanoid.getRules());
+		module.setState('snapshotRules', await sanoidUtils.getRules());
 	} catch (error) {
 		log.error('loadRules:', error);
 		module.setState('snapshotRules', false);
@@ -29,7 +29,7 @@ const announceChange = (module) => {
 const createRule = async (job, module) => {
 	const { rule } = job.data.config;
 	await module.updateJobProgress(job, `Creating snapshot rule ${rule?.name}...`);
-	await sanoid.saveRule(null, rule);
+	await sanoidUtils.saveRule(null, rule);
 	announceChange(module);
 	return `Snapshot rule ${rule.name} created.`;
 };
@@ -37,7 +37,7 @@ const createRule = async (job, module) => {
 const updateRule = async (job, module) => {
 	const { name, rule } = job.data.config;
 	await module.updateJobProgress(job, `Updating snapshot rule ${name}...`);
-	await sanoid.saveRule(name, rule);
+	await sanoidUtils.saveRule(name, rule);
 	announceChange(module);
 	return `Snapshot rule ${rule.name} updated.`;
 };
@@ -45,51 +45,51 @@ const updateRule = async (job, module) => {
 const deleteRule = async (job, module) => {
 	const { name } = job.data.config;
 	await module.updateJobProgress(job, `Deleting snapshot rule ${name}...`);
-	await sanoid.deleteRule(name);
+	await sanoidUtils.deleteRule(name);
 	announceChange(module);
 	return `Snapshot rule ${name} deleted.`;
 };
 
 const listReplicatedDatasets = async () => {
-	const { exitCode, stdout } = await execa('zfs', ['list', '-H', '-d', '1', '-o', `name,${SCOPE_PROPERTY}`, ...REPLICATED_PARENTS], { reject: false });
+	const { exitCode, stdout } = await execa('zfs', ['list', '-H', '-d', '1', '-o', `name,${poolUtils.SCOPE_PROPERTY}`, ...poolUtils.REPLICATED_PARENTS], { reject: false });
 	if (exitCode !== 0) {
 		return [];
 	}
 
 	return stdout.split('\n').map((line) => { return line.split('\t'); }).filter(([name, scope]) => {
-		return REPLICATED_PARENTS.some((parent) => { return name.startsWith(`${parent}/`) && !name.slice(parent.length + 1).includes('/'); }) && String(scope).toLowerCase() !== NODE_SCOPE;
+		return poolUtils.REPLICATED_PARENTS.some((parent) => { return name.startsWith(`${parent}/`) && !name.slice(parent.length + 1).includes('/'); }) && String(scope).toLowerCase() !== poolUtils.NODE_SCOPE;
 	}).map(([name]) => { return name; });
 };
 
 const readPolicies = async () => {
 	const datasets = await listReplicatedDatasets();
-	const policies = await sanoid.getPolicies(datasets);
+	const policies = await sanoidUtils.getPolicies(datasets);
 	return datasets.filter((dataset) => { return policies[dataset]; }).map((dataset) => {
 		return { dataset, mode: policies[dataset].mode, rule: policies[dataset].rule };
 	});
 };
 
 const buildPayload = async () => {
-	return { rules: await sanoid.exportRules(), policies: await readPolicies() };
+	return { rules: await sanoidUtils.exportRules(), policies: await readPolicies() };
 };
 
 const applyPolicies = async (policies) => {
 	const replicated = await listReplicatedDatasets();
-	const replicas = await listReplicas();
+	const replicas = await datasetsUtils.listReplicas();
 	for (const policy of policies) {
-		if (!replicated.includes(policy?.dataset) || !sanoid.MODES.includes(policy.mode)) {
+		if (!replicated.includes(policy?.dataset) || !sanoidUtils.MODES.includes(policy.mode)) {
 			continue;
 		}
 
 		try {
 			if (replicas.includes(policy.dataset)) {
-				await ((policy.mode === 'enabled' && policy.rule) ? sanoid.setReplica(policy.dataset, policy.rule) : sanoid.setMode(policy.dataset, 'paused'));
+				await ((policy.mode === 'enabled' && policy.rule) ? sanoidUtils.setReplica(policy.dataset, policy.rule) : sanoidUtils.setMode(policy.dataset, 'paused'));
 				continue;
 			}
 
-			await sanoid.setMode(policy.dataset, policy.mode);
+			await sanoidUtils.setMode(policy.dataset, policy.mode);
 			if (policy.mode !== 'disabled' && policy.rule) {
-				await sanoid.setRule(policy.dataset, policy.rule);
+				await sanoidUtils.setRule(policy.dataset, policy.rule);
 			}
 		} catch (error) {
 			log.warn(`Could not apply the snapshot rule of ${policy.dataset}:`, error);
@@ -99,7 +99,7 @@ const applyPolicies = async (policies) => {
 
 const receive = async (peer, payload) => {
 	try {
-		await sanoid.importRules(payload?.rules);
+		await sanoidUtils.importRules(payload?.rules);
 		const policies = (Array.isArray(payload?.policies) ? payload.policies : []);
 		await DataService.setConfiguration('receivedSnapshotPolicies', policies);
 		await applyPolicies(policies);
@@ -114,7 +114,7 @@ const receive = async (peer, payload) => {
 
 const register = (module) => {
 	hostModule = module;
-	sanoid.ensureScheduleScripts()
+	sanoidUtils.ensureScheduleScripts()
 		.catch((error) => { log.error('Could not add the snapshot check to every rule:', error); })
 		.finally(() => {
 			loadRules(module);
@@ -127,7 +127,7 @@ const register = (module) => {
 			loadRules(module);
 		})
 		.on('replication:received', async () => {
-			if (await holdsVirtualIp()) {
+			if (await virtualIpUtils.holdsVirtualIp()) {
 				return;
 			}
 

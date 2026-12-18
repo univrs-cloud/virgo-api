@@ -1,5 +1,5 @@
 import config from '../../config.js';
-import * as traefikConfig from './traefik_config.js';
+import * as traefikConfigUtils from './traefik_config.js';
 
 /**
  * Authelia owns every session on this node: it issues them, validates them and expires them. This
@@ -64,7 +64,7 @@ const readSessionCookies = (response) => {
 
 const getCookieName = () => {
 	if (!cookieName) {
-		const domain = traefikConfig.getDomain();
+		const domain = traefikConfigUtils.getDomain();
 		cookieName = (domain ? `virgoOS_${domain.split('.')[0]}` : undefined);
 	}
 
@@ -196,7 +196,7 @@ const getSessionId = ({ cookie }) => {
 
 const getCookieDomain = () => {
 	if (!cookieDomain) {
-		cookieDomain = traefikConfig.getClusterDomain();
+		cookieDomain = traefikConfigUtils.getClusterDomain();
 	}
 
 	return cookieDomain;
@@ -214,6 +214,7 @@ const logout = async ({ fqdn, cookie }) => {
 };
 
 export {
+	ADMIN_GROUP,
 	getCookieDomain,
 	getSessionId,
 	isReady,

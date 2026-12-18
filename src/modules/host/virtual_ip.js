@@ -3,14 +3,14 @@ import { execa } from 'execa';
 import validator from 'validator';
 import DataService from '../../database/data_service.js';
 import * as nodeDatabase from '../../database/node.js';
-import { BOND_NAME, getDefaultInterfaceName, isAddressInUse, holdsAddress } from '../../utils/network.js';
+import * as networkUtils from '../../utils/network.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import * as discovery from './discovery.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:virtual_ip');
 
 const ENVIRONMENT_FILE = '/etc/default/virgo-virtual-ip';
-const UNIT = 'virgo-virtual-ip.service';
 const HANDOVER_TIMEOUT_MS = 15000;
 const HANDOVER_INTERVAL_MS = 500;
 const RETRY_INTERVAL_MS = 30000;
@@ -38,7 +38,7 @@ const readEnvironmentFile = async () => {
 		return {
 			address: values.VIRTUAL_IP_ADDR,
 			netmask: (values.VIRTUAL_IP_CIDR || '').split('/')[1] || '',
-			device: values.VIRTUAL_IP_DEV || BOND_NAME
+			device: values.VIRTUAL_IP_DEV || networkUtils.BOND_NAME
 		};
 	} catch (error) {
 		return null;
@@ -74,7 +74,7 @@ const adoptEnvironmentConfiguration = async () => {
 
 const isEnabled = async () => {
 	try {
-		const { stdout } = await execa('systemctl', ['is-enabled', UNIT]);
+		const { stdout } = await execa('systemctl', ['is-enabled', virtualIpUtils.VIRTUAL_IP_UNIT]);
 		return stdout.trim() === 'enabled';
 	} catch (error) {
 		return false;
@@ -89,18 +89,18 @@ const writeEnvironmentFile = async ({ address, netmask, device }) => {
 /** The virtual IP must never move on its own, so claiming is the only operation that probes: if
  * another host already answers, this node stands down rather than creating a duplicate address. */
 const assertUnheld = async (address) => {
-	if (!await holdsAddress(address) && await isAddressInUse(address) === true) {
+	if (!await networkUtils.holdsAddress(address) && await networkUtils.isAddressInUse(address) === true) {
 		throw new Error(`${address} is already held by another host on the network.`);
 	}
 };
 
 const claim = async (address) => {
 	await assertUnheld(address);
-	await execa('systemctl', ['enable', '--now', UNIT]);
+	await execa('systemctl', ['enable', '--now', virtualIpUtils.VIRTUAL_IP_UNIT]);
 };
 
 const standDown = async () => {
-	await execa('systemctl', ['disable', '--now', UNIT]);
+	await execa('systemctl', ['disable', '--now', virtualIpUtils.VIRTUAL_IP_UNIT]);
 };
 
 /** Validated against the interface configuration being submitted, not against what the node currently
@@ -145,7 +145,7 @@ const validate = (virtualIp, config) => {
  * as ownership would let the node that must not touch the address be the one allowed to. */
 const assertClaimable = async () => {
 	const configured = await readConfiguration();
-	if (configured?.address && await holdsAddress(configured.address)) {
+	if (configured?.address && await networkUtils.holdsAddress(configured.address)) {
 		return;
 	}
 
@@ -189,7 +189,7 @@ const apply = async (virtualIp, config, module) => {
 		return;
 	}
 
-	const device = await getDefaultInterfaceName() || BOND_NAME;
+	const device = await networkUtils.getDefaultInterfaceName() || networkUtils.BOND_NAME;
 	if (!virtualIp) {
 		if (await readConfiguration()) {
 			await standDown();
@@ -204,10 +204,10 @@ const apply = async (virtualIp, config, module) => {
 	validate(virtualIp, config);
 	await assertClaimable();
 	await assertUnheld(virtualIp);
-	await execa('systemctl', ['stop', UNIT]);
+	await execa('systemctl', ['stop', virtualIpUtils.VIRTUAL_IP_UNIT]);
 	await writeEnvironmentFile({ address: virtualIp, netmask: config.netmask, device });
 	await DataService.setConfiguration('virtualIp', { address: virtualIp, netmask: config.netmask, device });
-	await execa('systemctl', ['enable', '--now', UNIT]);
+	await execa('systemctl', ['enable', '--now', virtualIpUtils.VIRTUAL_IP_UNIT]);
 	module.eventEmitter.emit('host:network:virtualIp:updated');
 };
 
@@ -217,7 +217,7 @@ const apply = async (virtualIp, config, module) => {
 const waitForRelease = async (address) => {
 	const deadline = Date.now() + HANDOVER_TIMEOUT_MS;
 	while (Date.now() < deadline) {
-		if (await isAddressInUse(address) !== true) {
+		if (await networkUtils.isAddressInUse(address) !== true) {
 			return true;
 		}
 
@@ -230,7 +230,7 @@ const waitForRelease = async (address) => {
 /** Written but never claimed: the unit is left disabled, so taking the address over stays a deliberate
  * act. Clearing removes the configuration without touching the address, which this node does not hold. */
 const storeConfiguration = async (received, module) => {
-	const device = await getDefaultInterfaceName() || BOND_NAME;
+	const device = await networkUtils.getDefaultInterfaceName() || networkUtils.BOND_NAME;
 	const configuration = (received?.address ? { address: received.address, netmask: received.netmask, device } : null);
 	try {
 		if (configuration) {
@@ -263,7 +263,7 @@ const adoptConfiguration = async (received, module) => {
  * other forever. */
 const receiveConfiguration = async (received, module) => {
 	const current = await readConfiguration();
-	if (current?.address && await holdsAddress(current.address)) {
+	if (current?.address && await networkUtils.holdsAddress(current.address)) {
 		return;
 	}
 
@@ -279,7 +279,7 @@ const receiveConfiguration = async (received, module) => {
  * on the network and reconcile. */
 const propagate = async (module) => {
 	const configuration = await readConfiguration();
-	if (configuration?.address && !await holdsAddress(configuration.address)) {
+	if (configuration?.address && !await networkUtils.holdsAddress(configuration.address)) {
 		return;
 	}
 
@@ -294,7 +294,7 @@ const promote = async (job, module) => {
 		throw new Error(`No virtual IP is configured on this node.`);
 	}
 
-	if (await holdsAddress(configuration.address)) {
+	if (await networkUtils.holdsAddress(configuration.address)) {
 		return `${configuration.address} is already held by this node.`;
 	}
 
@@ -326,7 +326,7 @@ const handover = async (job, module) => {
 		throw new Error(`No virtual IP is configured on this node.`);
 	}
 
-	if (!await holdsAddress(configuration.address)) {
+	if (!await networkUtils.holdsAddress(configuration.address)) {
 		throw new Error(`This node is not holding ${configuration.address}.`);
 	}
 
@@ -364,7 +364,7 @@ const reassert = async (module) => {
 	}
 
 	try {
-		await execa('systemctl', ['restart', UNIT]);
+		await execa('systemctl', ['restart', virtualIpUtils.VIRTUAL_IP_UNIT]);
 		module.eventEmitter.emit('host:network:virtualIp:updated');
 	} catch (error) {
 		log.warn(`Could not re-assert the virtual IP: ${error.shortMessage || error.message}`);
@@ -376,19 +376,19 @@ const reassert = async (module) => {
  * router's ARP cache correct either way. */
 const announce = async () => {
 	const configuration = await readConfiguration();
-	if (!configuration?.address || !await holdsAddress(configuration.address)) {
+	if (!configuration?.address || !await networkUtils.holdsAddress(configuration.address)) {
 		return;
 	}
 
 	try {
-		await execa('arping', ['-U', '-q', '-c', '3', '-I', configuration.device || BOND_NAME, configuration.address]);
+		await execa('arping', ['-U', '-q', '-c', '3', '-I', configuration.device || networkUtils.BOND_NAME, configuration.address]);
 	} catch (error) {
 		log.warn(`Could not announce the virtual IP: ${error.shortMessage || error.message}`);
 	}
 };
 
 const retryClaim = async (module) => {
-	const { stdout } = await execa('systemctl', ['is-active', UNIT], { reject: false });
+	const { stdout } = await execa('systemctl', ['is-active', virtualIpUtils.VIRTUAL_IP_UNIT], { reject: false });
 	if (stdout.trim().toLowerCase() !== 'failed' || !await isEnabled()) {
 		return;
 	}
@@ -398,8 +398,8 @@ const retryClaim = async (module) => {
 		return;
 	}
 
-	const { exitCode } = await execa('systemctl', ['start', UNIT], { reject: false });
-	if (exitCode === 0 && await holdsAddress(configuration.address)) {
+	const { exitCode } = await execa('systemctl', ['start', virtualIpUtils.VIRTUAL_IP_UNIT], { reject: false });
+	if (exitCode === 0 && await networkUtils.holdsAddress(configuration.address)) {
 		log.info(`Claimed ${configuration.address} after the check at boot could not.`);
 		module.eventEmitter.emit('host:network:virtualIp:updated');
 	}

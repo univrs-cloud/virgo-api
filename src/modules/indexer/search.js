@@ -1,7 +1,7 @@
 import { execa } from 'execa';
 import camelcaseKeys from 'camelcase-keys';
-import { NEXTCLOUD_DATASET } from '../../utils/nextcloud.js';
-import { FOLDER_DATASET_PATTERN } from '../../utils/pool.js';
+import * as nextcloudUtils from '../../utils/nextcloud.js';
+import * as poolUtils from '../../utils/pool.js';
 
 const TYPES = ['file', 'dir', 'link'];
 const STATES = ['live', 'modified', 'renamed', 'unchanged', 'deleted'];
@@ -35,7 +35,7 @@ const isDate = (value) => {
 
 const toFolderDataset = (dataset) => {
 	const name = String(dataset ?? '');
-	return (FOLDER_DATASET_PATTERN.test(name) && !['.', '..'].includes(name.split('/')[2]) ? name : null);
+	return (poolUtils.FOLDER_DATASET_PATTERN.test(name) && !['.', '..'].includes(name.split('/')[2]) ? name : null);
 };
 
 const search = async (config = {}) => {
@@ -54,7 +54,7 @@ const search = async (config = {}) => {
 		throw new Error('Invalid offset.');
 	}
 
-	const dataset = (isSet(config.dataset) ? toFolderDataset(config.dataset) : NEXTCLOUD_DATASET);
+	const dataset = (isSet(config.dataset) ? toFolderDataset(config.dataset) : nextcloudUtils.NEXTCLOUD_DATASET);
 	if (!dataset) {
 		throw new Error('Invalid folder.');
 	}

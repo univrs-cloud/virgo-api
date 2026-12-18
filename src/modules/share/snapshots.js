@@ -1,6 +1,6 @@
 import fs from 'fs';
 import ini from 'ini';
-import * as sanoid from '../../utils/sanoid.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
 
 const updateSnapshots = async (job, module) => {
 	const { config } = job.data;
@@ -10,8 +10,8 @@ const updateSnapshots = async (job, module) => {
 	}
 
 	const mode = String(config?.mode ?? '').toLowerCase();
-	if ((mode || !rule) && !sanoid.MODES.includes(mode)) {
-		throw new Error(`Snapshots mode must be one of: ${sanoid.MODES.join(', ')}.`);
+	if ((mode || !rule) && !sanoidUtils.MODES.includes(mode)) {
+		throw new Error(`Snapshots mode must be one of: ${sanoidUtils.MODES.join(', ')}.`);
 	}
 
 	const label = module.shareLabels[type];
@@ -38,10 +38,10 @@ const updateSnapshots = async (job, module) => {
 
 	await module.updateJobProgress(job, `Updating ${label.toLowerCase()} ${share.comment} snapshots...`);
 	if (mode) {
-		await sanoid.setMode(dataset, mode);
+		await sanoidUtils.setMode(dataset, mode);
 	}
 	if (rule) {
-		await sanoid.setRule(dataset, rule);
+		await sanoidUtils.setRule(dataset, rule);
 	}
 	module.eventEmitter.emit('shares:updated');
 	if (rule) {

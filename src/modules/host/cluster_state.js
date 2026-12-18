@@ -3,9 +3,9 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import DataService from '../../database/data_service.js';
 import * as discovery from './discovery.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { writeFileAtomic } from '../../utils/atomic_file.js';
-import { NODE_CONFIG_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as atomicFileUtils from '../../utils/atomic_file.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:cluster_state');
@@ -18,7 +18,7 @@ const LABELS = {
 	snapshot_rules: 'the snapshot rules',
 	shortcuts: 'the cluster shortcuts'
 };
-const RECORD_PATH = path.join(NODE_CONFIG_DIR, 'cluster_state.json');
+const RECORD_PATH = path.join(poolUtils.NODE_CONFIG_DIR, 'cluster_state.json');
 const DIGESTS_FILE = 'digests.json';
 const PLUGINS_RETRY_MS = 100;
 
@@ -72,7 +72,7 @@ const readRecord = async () => {
 };
 
 const writeRecord = async (record) => {
-	await writeFileAtomic(RECORD_PATH, `${JSON.stringify(record, null, '\t')}\n`);
+	await atomicFileUtils.writeFileAtomic(RECORD_PATH, `${JSON.stringify(record, null, '\t')}\n`);
 };
 
 const kindsFor = (isExternal) => {
@@ -292,7 +292,7 @@ const isReady = () => {
 };
 
 const hasPool = async () => {
-	return fs.access(NODE_CONFIG_DIR).then(() => { return true; }, () => { return false; });
+	return fs.access(poolUtils.NODE_CONFIG_DIR).then(() => { return true; }, () => { return false; });
 };
 
 const refresh = () => {
@@ -307,7 +307,7 @@ const refresh = () => {
 			return;
 		}
 
-		const holds = await holdsVirtualIp();
+		const holds = await virtualIpUtils.holdsVirtualIp();
 		if (holds && wasHolder === false) {
 			await takeOver();
 		}
@@ -328,7 +328,7 @@ const refresh = () => {
 
 const readKept = async (sourceId) => {
 	try {
-		return JSON.parse(await fs.readFile(path.join(REPLICAS_SETTINGS_DIR, sourceId, DIGESTS_FILE), 'utf8')) || {};
+		return JSON.parse(await fs.readFile(path.join(poolUtils.REPLICAS_SETTINGS_DIR, sourceId, DIGESTS_FILE), 'utf8')) || {};
 	} catch (error) {
 		return {};
 	}
@@ -347,8 +347,8 @@ const pullFrom = (source, state = null) => {
 		}
 
 		const kept = await take(source, true, { digests: held, payloads: {} }, answer);
-		await fs.mkdir(path.join(REPLICAS_SETTINGS_DIR, source.id), { recursive: true, mode: 0o700 });
-		await writeFileAtomic(path.join(REPLICAS_SETTINGS_DIR, source.id, DIGESTS_FILE), `${JSON.stringify(kept.digests, null, '\t')}\n`);
+		await fs.mkdir(path.join(poolUtils.REPLICAS_SETTINGS_DIR, source.id), { recursive: true, mode: 0o700 });
+		await atomicFileUtils.writeFileAtomic(path.join(poolUtils.REPLICAS_SETTINGS_DIR, source.id, DIGESTS_FILE), `${JSON.stringify(kept.digests, null, '\t')}\n`);
 	}).catch((error) => {
 		log.warn(`Could not take the cluster settings from ${source.name || source.address}:`, error);
 	});
@@ -368,7 +368,7 @@ const pullFromSources = async () => {
 };
 
 const serve = async (peer, isExternal, payload) => {
-	const isHolder = await holdsVirtualIp();
+	const isHolder = await virtualIpUtils.holdsVirtualIp();
 	if (isExternal) {
 		if (!isHolder) {
 			return { status: 'ok', isHolder };
@@ -413,7 +413,7 @@ const changed = async (peer, isExternal, payload) => {
 
 	const record = await readRecord();
 	const version = readVersion(payload?.version);
-	if (await holdsVirtualIp() || compareVersions(record.version, version) > 0) {
+	if (await virtualIpUtils.holdsVirtualIp() || compareVersions(record.version, version) > 0) {
 		return { status: 'ok', version: record.version };
 	}
 

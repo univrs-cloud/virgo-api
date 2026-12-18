@@ -2,9 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import { Server } from 'socket.io';
 import { folderPath } from './controllers/static.js';
-import * as readiness from './utils/readiness.js';
-import * as trustedProxy from './utils/trusted_proxy.js';
-import { isLoopbackAddress } from './utils/private_address.js';
+import * as readinessUtils from './utils/readiness.js';
+import * as trustedProxyUtils from './utils/trusted_proxy.js';
+import * as privateAddressUtils from './utils/private_address.js';
 
 let io = null;
 
@@ -14,7 +14,7 @@ const isSameOrigin = (request) => {
 		return true;
 	}
 
-	const forwarded = (trustedProxy.isFromTrustedProxy(request.socket?.remoteAddress) ? request.headers['x-forwarded-host'] : undefined);
+	const forwarded = (trustedProxyUtils.isFromTrustedProxy(request.socket?.remoteAddress) ? request.headers['x-forwarded-host'] : undefined);
 	const host = (forwarded || request.headers.host || '').split(',')[0].trim();
 	if (!host) {
 		return false;
@@ -40,7 +40,7 @@ const gateStarting = (server) => {
 		const listeners = server.listeners(event).slice();
 		server.removeAllListeners(event);
 		server.on(event, async (request, ...rest) => {
-			if (!isLoopbackAddress(request.socket?.remoteAddress) && !isAsset(request) && await readiness.isStarting()) {
+			if (!privateAddressUtils.isLoopbackAddress(request.socket?.remoteAddress) && !isAsset(request) && await readinessUtils.isStarting()) {
 				deny(request, ...rest);
 				return;
 			}

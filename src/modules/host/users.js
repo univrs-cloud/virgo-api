@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
-import { writeFileAtomic } from '../../utils/atomic_file.js';
-import { NODE_CONFIG_DIR, RECEIVED_SETTINGS_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
+import * as atomicFileUtils from '../../utils/atomic_file.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:users');
@@ -13,7 +13,7 @@ let hostModule = null;
 
 const readUsers = async () => {
 	try {
-		const records = JSON.parse(await fs.readFile(path.join(NODE_CONFIG_DIR, USERS_FILE), 'utf8'));
+		const records = JSON.parse(await fs.readFile(path.join(poolUtils.NODE_CONFIG_DIR, USERS_FILE), 'utf8'));
 		return (Array.isArray(records) ? records : null);
 	} catch (error) {
 		return null;
@@ -21,7 +21,7 @@ const readUsers = async () => {
 };
 
 const writeUsers = async (directory, records) => {
-	await writeFileAtomic(path.join(directory, USERS_FILE), `${JSON.stringify(records, null, '\t')}\n`);
+	await atomicFileUtils.writeFileAtomic(path.join(directory, USERS_FILE), `${JSON.stringify(records, null, '\t')}\n`);
 };
 
 const buildPayload = async () => {
@@ -37,7 +37,7 @@ const readIncoming = (payload) => {
 
 const receive = async (peer, payload) => {
 	try {
-		await writeUsers(RECEIVED_SETTINGS_DIR, readIncoming(payload));
+		await writeUsers(poolUtils.RECEIVED_SETTINGS_DIR, readIncoming(payload));
 	} catch (error) {
 		log.warn(`Could not keep the users from ${peer.name || peer.address}:`, error);
 		return { status: 'failed', message: 'The users could not be kept.' };
@@ -49,7 +49,7 @@ const receive = async (peer, payload) => {
 
 const keep = async (peer, payload) => {
 	try {
-		await writeUsers(path.join(REPLICAS_SETTINGS_DIR, peer.id), readIncoming(payload));
+		await writeUsers(path.join(poolUtils.REPLICAS_SETTINGS_DIR, peer.id), readIncoming(payload));
 	} catch (error) {
 		log.warn(`Could not keep the users from ${peer.name || peer.address}:`, error);
 		return { status: 'failed', message: 'The users could not be kept.' };

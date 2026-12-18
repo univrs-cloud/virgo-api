@@ -3,9 +3,9 @@ import { execa } from 'execa';
 import * as database from '../../database/index.js';
 import * as nodeDatabase from '../../database/node.js';
 import DataService from '../../database/data_service.js';
-import { getTopology, getVdevArguments } from '../../utils/topology.js';
-import { POOL_NAME, NODE_CONFIG_DIR, SHARES_CONFIG_DIR, APPS_DATASET, APPS_DIR, CONFIG_ASSETS_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET, BACKUP_DISKS_DIR, SHARE_FILES } from '../../utils/pool.js';
-import { OWNER_NAME, OWNER_GROUP } from '../../utils/owner.js';
+import * as topologyUtils from '../../utils/topology.js';
+import * as poolUtils from '../../utils/pool.js';
+import * as ownerUtils from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:storage');
@@ -13,22 +13,21 @@ const log = createLog('host:storage');
 const POOL_OPTIONS = ['-o', 'ashift=13', '-o', 'autotrim=on', '-o', 'autoexpand=on', '-O', 'compression=lz4', '-O', 'atime=off'];
 // Parents before children: a dataset cannot be created under one that does not exist yet.
 const DATASETS = [
-	{ name: `${POOL_NAME}/docker`, options: ['-o', 'mountpoint=/var/lib/docker'] },
-	{ name: `${POOL_NAME}/containerd`, options: ['-o', 'mountpoint=/var/lib/containerd'] },
-	{ name: APPS_DATASET, options: [] },
-	{ name: FOLDERS_DATASET, options: [] },
-	{ name: BACKUP_DISKS_DATASET, options: ['-o', `mountpoint=${BACKUP_DISKS_DIR}`] },
-	{ name: `${POOL_NAME}/downloads`, options: [] }
+	{ name: `${poolUtils.POOL_NAME}/docker`, options: ['-o', 'mountpoint=/var/lib/docker'] },
+	{ name: `${poolUtils.POOL_NAME}/containerd`, options: ['-o', 'mountpoint=/var/lib/containerd'] },
+	{ name: poolUtils.APPS_DATASET, options: [] },
+	{ name: poolUtils.FOLDERS_DATASET, options: [] },
+	{ name: poolUtils.BACKUP_DISKS_DATASET, options: ['-o', `mountpoint=${poolUtils.BACKUP_DISKS_DIR}`] },
+	{ name: `${poolUtils.POOL_NAME}/downloads`, options: [] }
 ];
 // Stop order; starting walks it backwards so containerd is up before docker wants it.
 const DOCKER_UNITS = ['docker.socket', 'docker.service', 'containerd.service'];
 // Datasets mount over these, so whatever lives there first has to be moved aside and put back.
 const DOCKER_DATA = [
-	{ path: '/var/lib/docker', backup: '/var/lib/docker.orig', dataset: `${POOL_NAME}/docker` },
-	{ path: '/var/lib/containerd', backup: '/var/lib/containerd.orig', dataset: `${POOL_NAME}/containerd` }
+	{ path: '/var/lib/docker', backup: '/var/lib/docker.orig', dataset: `${poolUtils.POOL_NAME}/docker` },
+	{ path: '/var/lib/containerd', backup: '/var/lib/containerd.orig', dataset: `${poolUtils.POOL_NAME}/containerd` }
 ];
 const DOCKER_NETWORK = ['--driver=bridge', '--subnet=172.30.0.0/16', '--ip-range=172.30.10.0/24', '--gateway=172.30.0.1', 'virgo'];
-const OWNER = `${OWNER_NAME}:${OWNER_GROUP}`;
 
 let scanning = null;
 
@@ -256,28 +255,28 @@ const createDockerNetwork = async () => {
 };
 
 const createDirectories = async () => {
-	for (const directory of [SHARES_CONFIG_DIR, NODE_CONFIG_DIR, `${CONFIG_ASSETS_DIR}/apps`, `${CONFIG_ASSETS_DIR}/shortcuts`]) {
+	for (const directory of [poolUtils.SHARES_CONFIG_DIR, poolUtils.NODE_CONFIG_DIR, `${poolUtils.CONFIG_ASSETS_DIR}/apps`, `${poolUtils.CONFIG_ASSETS_DIR}/shortcuts`]) {
 		await fs.mkdir(directory, { recursive: true });
 	}
 
-	const allConf = `${SHARES_CONFIG_DIR}/all.conf`;
+	const allConf = `${poolUtils.SHARES_CONFIG_DIR}/all.conf`;
 	if (!await exists(allConf)) {
-		await fs.writeFile(allConf, `${SHARE_FILES.map((name) => { return `include = ${SHARES_CONFIG_DIR}/${name}`; }).join('\n')}\n`, 'utf8');
+		await fs.writeFile(allConf, `${poolUtils.SHARE_FILES.map((name) => { return `include = ${poolUtils.SHARES_CONFIG_DIR}/${name}`; }).join('\n')}\n`, 'utf8');
 	}
 
-	for (const name of SHARE_FILES) {
-		const file = `${SHARES_CONFIG_DIR}/${name}`;
+	for (const name of poolUtils.SHARE_FILES) {
+		const file = `${poolUtils.SHARES_CONFIG_DIR}/${name}`;
 		if (!await exists(file)) {
 			await fs.writeFile(file, '', 'utf8');
 		}
 	}
 
-	await execa('chown', [OWNER, '/downloads'], { reject: false });
-	for (const directory of [APPS_DIR, SHARES_CONFIG_DIR, NODE_CONFIG_DIR]) {
-		await execa('chown', ['-R', OWNER, directory], { reject: false });
+	await execa('chown', [ownerUtils.OWNER, '/downloads'], { reject: false });
+	for (const directory of [poolUtils.APPS_DIR, poolUtils.SHARES_CONFIG_DIR, poolUtils.NODE_CONFIG_DIR]) {
+		await execa('chown', ['-R', ownerUtils.OWNER, directory], { reject: false });
 	}
 
-	await fs.chmod(NODE_CONFIG_DIR, 0o700);
+	await fs.chmod(poolUtils.NODE_CONFIG_DIR, 0o700);
 };
 
 /** Everything the pool needs before anything can be installed on it. Each part checks its own work
@@ -332,8 +331,8 @@ const resolveDrives = async (ids, drives) => {
 };
 
 const importPool = async (job, module) => {
-	if ((await listPools()).includes(POOL_NAME)) {
-		throw new Error(`Pool ${POOL_NAME} is already imported.`);
+	if ((await listPools()).includes(poolUtils.POOL_NAME)) {
+		throw new Error(`Pool ${poolUtils.POOL_NAME} is already imported.`);
 	}
 
 	// The import auto-mounts its datasets over the live docker directories, so docker has to be down
@@ -341,21 +340,21 @@ const importPool = async (job, module) => {
 	await module.updateJobProgress(job, 'Stopping Docker...');
 	await stopDocker();
 	await backupDockerData();
-	await module.updateJobProgress(job, `Importing pool ${POOL_NAME}...`);
-	await execa('zpool', ['import', '-f', POOL_NAME]);
+	await module.updateJobProgress(job, `Importing pool ${poolUtils.POOL_NAME}...`);
+	await execa('zpool', ['import', '-f', poolUtils.POOL_NAME]);
 	await prepare(job, module);
-	return `Pool ${POOL_NAME} imported.`;
+	return `Pool ${poolUtils.POOL_NAME} imported.`;
 };
 
 const createPool = async (job, module) => {
 	const { config } = job.data;
-	if ((await listPools()).includes(POOL_NAME)) {
-		throw new Error(`Pool ${POOL_NAME} already exists.`);
+	if ((await listPools()).includes(poolUtils.POOL_NAME)) {
+		throw new Error(`Pool ${poolUtils.POOL_NAME} already exists.`);
 	}
 
 	const available = (module.getState('drives') || []).filter((drive) => { return !drive.system; });
 	const selected = available.filter((drive) => { return (config?.drives || []).includes(drive.id); });
-	const topology = getTopology(selected, config?.media, config?.type, config?.width);
+	const topology = topologyUtils.getTopology(selected, config?.media, config?.type, config?.width);
 	if (!topology) {
 		throw new Error(`${config?.type || 'No'} redundancy is not supported by ${selected.length} drives of this size.`);
 	}
@@ -364,12 +363,12 @@ const createPool = async (job, module) => {
 	await module.updateJobProgress(job, 'Stopping Docker...');
 	await stopDocker();
 	await backupDockerData();
-	await module.updateJobProgress(job, `Creating pool ${POOL_NAME}...`);
+	await module.updateJobProgress(job, `Creating pool ${poolUtils.POOL_NAME}...`);
 	// -f because the wizard offers this as the deliberate "start over" path: whatever labels these
 	// drives carry, including an older pool the user chose not to import, are being replaced.
-	await execa('zpool', ['create', '-f', POOL_NAME, ...getVdevArguments(topology, drives), ...POOL_OPTIONS]);
+	await execa('zpool', ['create', '-f', poolUtils.POOL_NAME, ...topologyUtils.getVdevArguments(topology, drives), ...POOL_OPTIONS]);
 	await prepare(job, module);
-	return `Pool ${POOL_NAME} created.`;
+	return `Pool ${poolUtils.POOL_NAME} created.`;
 };
 
 const expandPool = async (job, module) => {

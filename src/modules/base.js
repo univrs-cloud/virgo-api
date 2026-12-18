@@ -5,16 +5,16 @@ import { randomUUID } from 'crypto';
 import { Queue, Worker } from 'bullmq';
 import config from '../../config.js';
 import eventEmitter from '../utils/event_emitter.js';
-import { digest } from '../utils/state_digest.js';
+import * as stateDigestUtils from '../utils/state_digest.js';
 import Poller from '../utils/poller.js';
 import * as socket from '../socket.js';
-import * as setup from '../utils/setup_state.js';
-import * as trustedProxy from '../utils/trusted_proxy.js';
-import * as authelia from '../utils/authelia.js';
-import * as sessions from '../utils/sessions.js';
-import * as nlp from '../utils/nlp.js';
-import * as proxyCredential from '../utils/proxy_credential.js';
-import { isPrivateAddress, isLoopbackAddress } from '../utils/private_address.js';
+import * as setupStateUtils from '../utils/setup_state.js';
+import * as trustedProxyUtils from '../utils/trusted_proxy.js';
+import * as autheliaUtils from '../utils/authelia.js';
+import * as sessionsUtils from '../utils/sessions.js';
+import * as nlpUtils from '../utils/nlp.js';
+import * as proxyCredentialUtils from '../utils/proxy_credential.js';
+import * as privateAddressUtils from '../utils/private_address.js';
 import { getQueueName, getScheduledQueueName, getParallelQueueName, getParallelConcurrency, getSnapshotsQueueName, hasSnapshotsQueue } from '../queues.js';
 import { createLog } from '../utils/log.js';
 
@@ -27,7 +27,6 @@ const IDENTITY_TTL = 30000;
 // business. Everything else waits until the node knows the socket belongs to somebody, or to somewhere
 // it lets in unasked.
 const PUBLIC_EVENTS = ['role', 'user:role', 'host:setupCompleted', 'host:update', 'host:reboot', 'host:shutdown'];
-const ADMIN_GROUP = 'admins';
 
 const isVisible = (socket, event) => {
 	return (PUBLIC_EVENTS.includes(event) || socket.isAuthenticated || socket.isLocal);
@@ -57,7 +56,7 @@ const tierOf = (socket) => {
 /** The client, as opposed to whatever forwarded it. The last hop a trusted proxy recorded is the one
  * it accepted the connection from; anything to the left of that the client wrote itself. */
 const clientAddress = (socket) => {
-	const forwarded = (trustedProxy.isFromTrustedProxy(socket.conn?.remoteAddress) ? socket.handshake.headers['x-forwarded-for'] : undefined);
+	const forwarded = (trustedProxyUtils.isFromTrustedProxy(socket.conn?.remoteAddress) ? socket.handshake.headers['x-forwarded-for'] : undefined);
 	const hops = (forwarded || '').split(',').map((hop) => { return hop.trim(); }).filter(Boolean);
 	return (hops.length > 0 ? hops[hops.length - 1] : socket.conn?.remoteAddress);
 };
@@ -115,7 +114,7 @@ class BaseModule {
 	}
 
 	get nlp() {
-		return nlp;
+		return nlpUtils;
 	}
 
 	getPlugins() {
@@ -162,7 +161,7 @@ class BaseModule {
 	 * @returns {boolean} - Whether the payload changed and was emitted
 	 */
 	emitChanged(event, payload, { key = event, normalize, filter, audience, sortArrays } = {}) {
-		const next = digest(normalize ? normalize(payload) : payload, { sortArrays });
+		const next = stateDigestUtils.digest(normalize ? normalize(payload) : payload, { sortArrays });
 		if (this.#digests.get(key) === next) {
 			return false;
 		}
@@ -311,7 +310,7 @@ class BaseModule {
 	}
 
 	#digestOf(payload, { normalize, sortArrays } = {}) {
-		return digest(normalize ? normalize(payload) : payload, { sortArrays });
+		return stateDigestUtils.digest(normalize ? normalize(payload) : payload, { sortArrays });
 	}
 
 	#rememberDelivered(socket, event, digested) {
@@ -342,7 +341,7 @@ class BaseModule {
 			// believed only when it proves to be that proxy. Loopback alone would not do it: a container
 			// run on the host's network shares this address, and one of the apps in the catalogue is.
 			const vouched = () => {
-				if (!isLoopbackAddress(socket.conn?.remoteAddress) || !proxyCredential.matches(socket.handshake.auth?.secret)) {
+				if (!privateAddressUtils.isLoopbackAddress(socket.conn?.remoteAddress) || !proxyCredentialUtils.matches(socket.handshake.auth?.secret)) {
 					return {};
 				}
 
@@ -350,7 +349,7 @@ class BaseModule {
 				const groups = socket.handshake.auth?.['remote-groups'];
 				return {
 					isAuthenticated: (username !== undefined),
-					isAdmin: (username !== undefined && Array.isArray(groups) && groups.includes(ADMIN_GROUP)),
+					isAdmin: (username !== undefined && Array.isArray(groups) && groups.includes(autheliaUtils.ADMIN_GROUP)),
 					username
 				};
 			};
@@ -361,7 +360,7 @@ class BaseModule {
 			// to keep from anyone; the elevation below covers it, and ends when setup does.
 			const address = clientAddress(socket);
 			const resolve = async () => {
-				if (!setup.isCompleted()) {
+				if (!setupStateUtils.isCompleted()) {
 					return undefined;
 				}
 
@@ -374,21 +373,21 @@ class BaseModule {
 				}
 
 				try {
-					const { isAllowed, identity } = await authelia.authorize({ fqdn, clientAddress: address, cookie });
+					const { isAllowed, identity } = await autheliaUtils.authorize({ fqdn, clientAddress: address, cookie });
 					return (identity ? { ...identity, isAuthenticated: true, isLocal: isAllowed } : { isLocal: isAllowed });
 				} catch (error) {
 					// A node that cannot ask has nobody signed in rather than everybody, and only the
 					// premises to fall back on.
-					return { isLocal: isPrivateAddress(address) };
+					return { isLocal: privateAddressUtils.isPrivateAddress(address) };
 				}
 			};
 
 			let account = await resolve();
 			if (account?.isAuthenticated && !vouched().isAuthenticated) {
 				try {
-					const sessionId = authelia.getSessionId({ cookie });
-					socket.data.sessionHash = sessions.hashOf(sessionId);
-					sessions.touch({ sessionId, ipAddress: address, userAgent: socket.handshake.headers['user-agent'] }).catch(() => {});
+					const sessionId = autheliaUtils.getSessionId({ cookie });
+					socket.data.sessionHash = sessionsUtils.hashOf(sessionId);
+					sessionsUtils.touch({ sessionId, ipAddress: address, userAgent: socket.handshake.headers['user-agent'] }).catch(() => {});
 				} catch (error) {}
 			}
 			// A session ends on the node's clock, not this connection's, and a socket outlives both. So
@@ -396,7 +395,7 @@ class BaseModule {
 			// keeps going with what it has, since nothing here can wait.
 			let resolvedAt = Date.now();
 			const tierFrom = (current) => {
-				if (!setup.isCompleted()) {
+				if (!setupStateUtils.isCompleted()) {
 					return 'admin';
 				}
 				if (current?.isAuthenticated && current?.isAdmin) {
@@ -435,19 +434,19 @@ class BaseModule {
 			// admin. Resolved on every read rather than frozen at connect, so sockets opened during setup
 			// lose the elevation the moment it completes instead of keeping it for their whole lifetime.
 			Object.defineProperty(socket, 'isAuthenticated', {
-				get: () => { renew(); return account?.isAuthenticated || !setup.isCompleted(); },
+				get: () => { renew(); return account?.isAuthenticated || !setupStateUtils.isCompleted(); },
 				configurable: true
 			});
 			Object.defineProperty(socket, 'isAdmin', {
-				get: () => { renew(); return account?.isAdmin || !setup.isCompleted(); },
+				get: () => { renew(); return account?.isAdmin || !setupStateUtils.isCompleted(); },
 				configurable: true
 			});
 			Object.defineProperty(socket, 'isLocal', {
-				get: () => { renew(); return account?.isLocal || !setup.isCompleted(); },
+				get: () => { renew(); return account?.isLocal || !setupStateUtils.isCompleted(); },
 				configurable: true
 			});
 			Object.defineProperty(socket, 'username', {
-				get: () => { renew(); return (account?.isAuthenticated ? account.username : (setup.isCompleted() ? 'guest' : 'setup')); },
+				get: () => { renew(); return (account?.isAuthenticated ? account.username : (setupStateUtils.isCompleted() ? 'guest' : 'setup')); },
 				configurable: true
 			});
 			next();
@@ -476,7 +475,7 @@ class BaseModule {
 				});
 			};
 
-			sessions.track(socket);
+			sessionsUtils.track(socket);
 			this.#pollers.forEach((poller) => { poller.start(); });
 			this.replayState(socket);
 			if (typeof this.onConnection === 'function') {

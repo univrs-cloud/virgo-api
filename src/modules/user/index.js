@@ -4,9 +4,9 @@ import { execa } from 'execa';
 import * as yaml from 'js-yaml';
 import linuxSysUser from 'linux-sys-user';
 import BaseModule from '../base.js';
-import { OWNER_UID } from '../../utils/owner.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { APPS_DIR, RECEIVED_SETTINGS_DIR } from '../../utils/pool.js';
+import * as ownerUtils from '../../utils/owner.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user');
@@ -23,7 +23,7 @@ const roleOf = (socket) => {
 };
 
 class UserModule extends BaseModule {
-	#autheliaUsersFile = `${APPS_DIR}/authelia/config/users.yml`;
+	#autheliaUsersFile = `${poolUtils.APPS_DIR}/authelia/config/users.yml`;
 	#cost = 12;
 
 	constructor() {
@@ -124,7 +124,7 @@ class UserModule extends BaseModule {
 					return user.uid >= 1000 && user.uid <= 10000;
 				})
 				.map((user) => {
-					user.isOwner = (user.uid === OWNER_UID);
+					user.isOwner = (user.uid === ownerUtils.OWNER_UID);
 					user.isDisabled = false;
 					user.groups = groups.filter((group) => { return group.gid === user.gid });
 					user.email = null;
@@ -137,7 +137,7 @@ class UserModule extends BaseModule {
 					return user;
 				});
 			const received = await this.#readReceivedUsers();
-			if (received.length && !await holdsVirtualIp()) {
+			if (received.length && !await virtualIpUtils.holdsVirtualIp()) {
 				users = [...users.filter((user) => { return user.isOwner; }), ...received.map((record) => {
 					return {
 						username: record.username,
@@ -159,7 +159,7 @@ class UserModule extends BaseModule {
 
 	async #readReceivedUsers() {
 		try {
-			const records = JSON.parse(await fs.readFile(path.join(RECEIVED_SETTINGS_DIR, 'users.json'), 'utf8'));
+			const records = JSON.parse(await fs.readFile(path.join(poolUtils.RECEIVED_SETTINGS_DIR, 'users.json'), 'utf8'));
 			return (Array.isArray(records) ? records : []);
 		} catch (error) {
 			return [];

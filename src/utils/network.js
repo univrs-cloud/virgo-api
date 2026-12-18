@@ -7,6 +7,8 @@ const log = createLog('network');
 const BOND_NAME = 'bond0';
 const SYS_CLASS_NET = '/sys/class/net';
 const ARPHRD_ETHER = '1';
+const DNS_LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
+const MDNS_SERVICE_TYPE = '_univrs._tcp';
 
 const pathExists = async (path) => {
 	try {
@@ -133,6 +135,9 @@ const holdsAddress = async (address) => {
 
 export {
 	BOND_NAME,
+	SYS_CLASS_NET,
+	DNS_LABEL_PATTERN,
+	MDNS_SERVICE_TYPE,
 	getPhysicalInterfaceNames,
 	getDefaultInterfaceName,
 	isAddressInUse,

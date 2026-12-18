@@ -1,7 +1,7 @@
 import BaseModule from '../base.js';
 import DataService from '../../database/data_service.js';
-import * as trustedProxy from '../../utils/trusted_proxy.js';
-import * as fleetState from '../../utils/fleet_state.js';
+import * as trustedProxyUtils from '../../utils/trusted_proxy.js';
+import * as fleetStateUtils from '../../utils/fleet_state.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('configuration');
@@ -46,9 +46,9 @@ class ConfigurationModule extends BaseModule {
 	async #loadConfiguration() {
 		try {
 			const configuration = await DataService.getConfiguration();
-			trustedProxy.set(configuration.trustedProxies);
+			trustedProxyUtils.set(configuration.trustedProxies);
 			if (configuration.fleet) {
-				configuration.fleet = { ...configuration.fleet, ...fleetState.getRuntimeState() };
+				configuration.fleet = { ...configuration.fleet, ...fleetStateUtils.getRuntimeState() };
 			}
 			this.setState('configuration', configuration);
 		} catch (error) {

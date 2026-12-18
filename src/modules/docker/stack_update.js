@@ -8,17 +8,16 @@ import camelcaseKeys from 'camelcase-keys';
 import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { isNodeApp } from '../../utils/datasets.js';
-import { IMAGES_PROPERTY } from '../../utils/pool.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as datasetsUtils from '../../utils/datasets.js';
+import * as poolUtils from '../../utils/pool.js';
 
 const streamPipeline = promisify(stream.pipeline);
-const SNAPSHOT_PREFIX = 'update_';
 
 const generateSnapshotName = () => {
 	const now = new Date();
 	const pad = (value) => { return String(value).padStart(2, '0'); };
-	return `${SNAPSHOT_PREFIX}${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())}_${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}`;
+	return `${poolUtils.APP_UPDATE_SNAPSHOT_PREFIX}${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())}_${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}`;
 };
 
 const getServiceImageDigests = async (containers) => {
@@ -39,7 +38,7 @@ const takeSnapshot = async (job, module, name, title, containers) => {
 	const snapshotName = generateSnapshotName();
 	await module.updateJobProgress(job, `Taking ${title} snapshot...`);
 	try {
-		await execa('zfs', ['snapshot', '-r', '-o', `${IMAGES_PROPERTY}=${JSON.stringify(await getServiceImageDigests(containers))}`, `${dataset}@${snapshotName}`]);
+		await execa('zfs', ['snapshot', '-r', '-o', `${poolUtils.IMAGES_PROPERTY}=${JSON.stringify(await getServiceImageDigests(containers))}`, `${dataset}@${snapshotName}`]);
 	} catch (error) {
 		throw new Error(`Could not take ${title} snapshot.`);
 	}
@@ -47,7 +46,7 @@ const takeSnapshot = async (job, module, name, title, containers) => {
 	const { stdout: zfsList } = await execa('zfs', ['list', '-t', 'snapshot', '-j', '-o', 'name', '-d', '1', dataset]);
 	const previousSnapshots = Object.keys(JSON.parse(zfsList || '{}')?.datasets || {}).filter((name) => {
 		const [, current] = name.split('@');
-		return current?.startsWith(SNAPSHOT_PREFIX) && current !== snapshotName;
+		return current?.startsWith(poolUtils.APP_UPDATE_SNAPSHOT_PREFIX) && current !== snapshotName;
 	});
 	for (const previousSnapshot of previousSnapshots) {
 		await execa('zfs', ['destroy', '-r', previousSnapshot]);
@@ -61,7 +60,7 @@ const updateApp = async (job, module) => {
 		throw new Error(`App not found.`);
 	}
 
-	if (!await holdsVirtualIp() && !await isNodeApp(config.name)) {
+	if (!await virtualIpUtils.holdsVirtualIp() && !await datasetsUtils.isNodeApp(config.name)) {
 		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 

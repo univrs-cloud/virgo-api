@@ -4,8 +4,8 @@ import dockerCompose from 'docker-compose';
 import validator from 'validator';
 import config from '../../../config.js';
 import DataService from '../../database/data_service.js';
-import { isCoreApp } from '../../utils/core_apps.js';
-import * as traefikConfig from '../../utils/traefik_config.js';
+import * as coreAppsUtils from '../../utils/core_apps.js';
+import * as traefikConfigUtils from '../../utils/traefik_config.js';
 
 const ENV_KEY_PATTERN = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 
@@ -71,11 +71,11 @@ const update = async (job, module, name, env) => {
 
 	const template = module.findTemplateByAppName(await module.getTemplates(), name);
 	const fields = (Array.isArray(template?.env) ? template.env : []).filter((field) => { return field?.editable === true && !isGated(field); });
-	if (isCoreApp(name) || fields.length === 0) {
+	if (coreAppsUtils.isCoreApp(name) || fields.length === 0) {
 		throw new Error(`${app.title} can't be edited.`);
 	}
 
-	const appDomain = String((String(template.scope ?? '').toLowerCase() === 'node' ? traefikConfig.getDomain() : traefikConfig.getClusterDomain()) ?? '').toLowerCase();
+	const appDomain = String((String(template.scope ?? '').toLowerCase() === 'node' ? traefikConfigUtils.getDomain() : traefikConfigUtils.getClusterDomain()) ?? '').toLowerCase();
 	const submitted = Object.entries(env ?? {});
 	const changes = {};
 	for (const field of fields) {

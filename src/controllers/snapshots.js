@@ -3,34 +3,34 @@ import { spawn } from 'child_process';
 import { once } from 'events';
 import { readdir, realpath, stat } from 'fs/promises';
 import express from 'express';
-import * as authelia from '../utils/authelia.js';
-import { NEXTCLOUD_DIR, NEXTCLOUD_DATA_ROOT, NEXTCLOUD_USER_FILES, NEXTCLOUD_USER_TRASH, NEXTCLOUD_GROUP_FOLDERS, NEXTCLOUD_SYSTEM_FOLDERS, NEXTCLOUD_APP_DATA_FOLDER_PREFIX } from '../utils/nextcloud.js';
-import { resolveTarget, resolveSnapshotRoot, resolveSelection } from '../utils/snapshot_paths.js';
-import { FOLDERS_DIR } from '../utils/pool.js';
+import * as autheliaUtils from '../utils/authelia.js';
+import * as nextcloudUtils from '../utils/nextcloud.js';
+import * as snapshotPathsUtils from '../utils/snapshot_paths.js';
+import * as poolUtils from '../utils/pool.js';
 
-const SNAPSHOT_PATH_PATTERN = new RegExp(`^${NEXTCLOUD_DIR}/\\.zfs/snapshot/[^/]+(/.+)$`);
-const FOLDER_SNAPSHOT_PATH_PATTERN = new RegExp(`^${FOLDERS_DIR}/[^/]+/\\.zfs/snapshot/[^/]+(/.+)$`);
+const SNAPSHOT_PATH_PATTERN = new RegExp(`^${nextcloudUtils.NEXTCLOUD_DIR}/\\.zfs/snapshot/[^/]+(/.+)$`);
+const FOLDER_SNAPSHOT_PATH_PATTERN = new RegExp(`^${poolUtils.FOLDERS_DIR}/[^/]+/\\.zfs/snapshot/[^/]+(/.+)$`);
 const SELECTION_LIMIT = '8mb';
-const USER_FOLDERS = [NEXTCLOUD_USER_FILES, NEXTCLOUD_USER_TRASH];
+const USER_FOLDERS = [nextcloudUtils.NEXTCLOUD_USER_FILES, nextcloudUtils.NEXTCLOUD_USER_TRASH];
 
 const router = express.Router();
 
 const isUserContent = (relPath, isDir) => {
-	if (relPath === NEXTCLOUD_DATA_ROOT) {
+	if (relPath === nextcloudUtils.NEXTCLOUD_DATA_ROOT) {
 		return isDir;
 	}
-	if (!relPath.startsWith(`${NEXTCLOUD_DATA_ROOT}/`)) {
+	if (!relPath.startsWith(`${nextcloudUtils.NEXTCLOUD_DATA_ROOT}/`)) {
 		return false;
 	}
 
-	const [top, sub, ...rest] = relPath.slice(NEXTCLOUD_DATA_ROOT.length + 1).split('/');
-	if (top.startsWith(NEXTCLOUD_APP_DATA_FOLDER_PREFIX) || NEXTCLOUD_SYSTEM_FOLDERS.includes(top)) {
+	const [top, sub, ...rest] = relPath.slice(nextcloudUtils.NEXTCLOUD_DATA_ROOT.length + 1).split('/');
+	if (top.startsWith(nextcloudUtils.NEXTCLOUD_APP_DATA_FOLDER_PREFIX) || nextcloudUtils.NEXTCLOUD_SYSTEM_FOLDERS.includes(top)) {
 		return false;
 	}
 	if (sub === undefined) {
 		return isDir;
 	}
-	if (top === NEXTCLOUD_GROUP_FOLDERS) {
+	if (top === nextcloudUtils.NEXTCLOUD_GROUP_FOLDERS) {
 		return true;
 	}
 	if (!USER_FOLDERS.includes(sub)) {
@@ -79,7 +79,7 @@ const sendFolder = (target, res) => {
 const authorizeAdmin = async (req, res) => {
 	let authorization;
 	try {
-		authorization = await authelia.authorize({
+		authorization = await autheliaUtils.authorize({
 			fqdn: req.hostname,
 			uri: req.originalUrl,
 			clientAddress: req.ip,
@@ -248,7 +248,7 @@ router.post('/snapshots/download', express.urlencoded({ extended: false, limit: 
 
 	let snapshotTarget;
 	try {
-		snapshotTarget = resolveTarget(requested?.dataset);
+		snapshotTarget = snapshotPathsUtils.resolveTarget(requested?.dataset);
 	} catch (error) {
 		res.sendStatus(400);
 		return;
@@ -256,7 +256,7 @@ router.post('/snapshots/download', express.urlencoded({ extended: false, limit: 
 
 	let root;
 	try {
-		root = await resolveSnapshotRoot(snapshotTarget, requested?.snapshot);
+		root = await snapshotPathsUtils.resolveSnapshotRoot(snapshotTarget, requested?.snapshot);
 	} catch (error) {
 		res.sendStatus(404);
 		return;
@@ -264,7 +264,7 @@ router.post('/snapshots/download', express.urlencoded({ extended: false, limit: 
 
 	let selection;
 	try {
-		selection = await resolveSelection(snapshotTarget, root, requested, (relPath, isDir) => { return !snapshotTarget.isNextcloud || isUserContent(relPath, isDir); });
+		selection = await snapshotPathsUtils.resolveSelection(snapshotTarget, root, requested, (relPath, isDir) => { return !snapshotTarget.isNextcloud || isUserContent(relPath, isDir); });
 	} catch (error) {
 		res.sendStatus(400);
 		return;

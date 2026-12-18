@@ -3,14 +3,13 @@ import { randomBytes } from 'crypto';
 import { constants } from 'fs';
 import { copyFile, lstat, lutimes, mkdir, readdir, realpath, rename, rm, rmdir, stat, utimes } from 'fs/promises';
 import { execa } from 'execa';
-import { NEXTCLOUD_DIR, NEXTCLOUD_DATA_ROOT, NEXTCLOUD_USER_FILES, NEXTCLOUD_USER_TRASH, NEXTCLOUD_GROUP_FOLDERS } from '../../utils/nextcloud.js';
-import { isUserFolder, isUserFilesPath, isBrowsable, isCleanFolder, resolveTarget, resolveSnapshotRoot, resolveSelection } from '../../utils/snapshot_paths.js';
-import { OWNER_NAME, OWNER_GROUP } from '../../utils/owner.js';
+import * as nextcloudUtils from '../../utils/nextcloud.js';
+import * as snapshotPathsUtils from '../../utils/snapshot_paths.js';
+import * as ownerUtils from '../../utils/owner.js';
 
 const TRASHED_NAME_PATTERN = /\.d\d+$/;
 const CONFLICTS = ['copy', 'overwrite'];
 const MAX_NAME_BYTES = 255;
-const OWNER = `${OWNER_NAME}:${OWNER_GROUP}`;
 const PROGRESS_STEP = 100;
 
 const snapshotPathPattern = (target) => {
@@ -18,7 +17,7 @@ const snapshotPathPattern = (target) => {
 };
 
 const locationOf = (target, relPath) => {
-	return (target.isNextcloud ? relPath.slice(NEXTCLOUD_DATA_ROOT.length + 1) : `${path.posix.basename(target.dataset)}${relPath}`);
+	return (target.isNextcloud ? relPath.slice(nextcloudUtils.NEXTCLOUD_DATA_ROOT.length + 1) : `${path.posix.basename(target.dataset)}${relPath}`);
 };
 
 const isRestorableFile = (target, relPath) => {
@@ -26,21 +25,21 @@ const isRestorableFile = (target, relPath) => {
 		return true;
 	}
 
-	if (!relPath.startsWith(`${NEXTCLOUD_DATA_ROOT}/`)) {
+	if (!relPath.startsWith(`${nextcloudUtils.NEXTCLOUD_DATA_ROOT}/`)) {
 		return false;
 	}
 
-	const [top, sub, ...rest] = relPath.slice(NEXTCLOUD_DATA_ROOT.length + 1).split('/');
-	if (top === NEXTCLOUD_GROUP_FOLDERS) {
+	const [top, sub, ...rest] = relPath.slice(nextcloudUtils.NEXTCLOUD_DATA_ROOT.length + 1).split('/');
+	if (top === nextcloudUtils.NEXTCLOUD_GROUP_FOLDERS) {
 		return sub !== undefined;
 	}
-	return isUserFolder(top) && [NEXTCLOUD_USER_FILES, NEXTCLOUD_USER_TRASH].includes(sub) && rest.length > 0;
+	return snapshotPathsUtils.isUserFolder(top) && [nextcloudUtils.NEXTCLOUD_USER_FILES, nextcloudUtils.NEXTCLOUD_USER_TRASH].includes(sub) && rest.length > 0;
 };
 
 const restoredName = (target, relPath) => {
 	const segments = relPath.split('/');
 	const name = segments[segments.length - 1];
-	const isTrashedItem = (target.isNextcloud && segments.length === 6 && segments[3] === NEXTCLOUD_USER_TRASH && segments[4] === NEXTCLOUD_USER_FILES);
+	const isTrashedItem = (target.isNextcloud && segments.length === 6 && segments[3] === nextcloudUtils.NEXTCLOUD_USER_TRASH && segments[4] === nextcloudUtils.NEXTCLOUD_USER_FILES);
 	return (isTrashedItem ? name.replace(TRASHED_NAME_PATTERN, '') : name);
 };
 
@@ -90,7 +89,7 @@ const findFolder = async (target, relPath) => {
 };
 
 const resolveDestination = async (target, relPath) => {
-	if (!isCleanFolder(relPath) || !isBrowsable(target, relPath)) {
+	if (!snapshotPathsUtils.isCleanFolder(relPath) || !snapshotPathsUtils.isBrowsable(target, relPath)) {
 		throw new Error('Invalid folder.');
 	}
 
@@ -105,7 +104,7 @@ const resolveDestination = async (target, relPath) => {
 		const name = path.posix.basename(current);
 		const parent = path.posix.dirname(current);
 		current = (!target.isNextcloud && parent === '/' ? '' : parent);
-		if (!isBrowsable(target, current)) {
+		if (!snapshotPathsUtils.isBrowsable(target, current)) {
 			throw new Error('The folder no longer exists.');
 		}
 		if (Buffer.byteLength(name) > MAX_NAME_BYTES) {
@@ -129,7 +128,7 @@ const resolveExistingDestination = async (target, relPath) => {
 };
 
 const setOwner = async (target) => {
-	await execa('chown', ['-h', '--', OWNER, target]);
+	await execa('chown', ['-h', '--', ownerUtils.OWNER, target]);
 };
 
 const createFolder = async (target, parent, name, stats, created) => {
@@ -175,16 +174,16 @@ const byName = (a, b) => {
 const listRoots = async () => {
 	let entries;
 	try {
-		entries = await readdir(`${NEXTCLOUD_DIR}${NEXTCLOUD_DATA_ROOT}`, { withFileTypes: true });
+		entries = await readdir(`${nextcloudUtils.NEXTCLOUD_DIR}${nextcloudUtils.NEXTCLOUD_DATA_ROOT}`, { withFileTypes: true });
 	} catch (error) {
 		return [];
 	}
 
-	const target = resolveTarget();
+	const target = snapshotPathsUtils.resolveTarget();
 	const roots = [];
 	for (const entry of entries) {
-		const relPath = `${NEXTCLOUD_DATA_ROOT}/${entry.name}/${NEXTCLOUD_USER_FILES}`;
-		if (!entry.isDirectory() || !isBrowsable(target, relPath)) {
+		const relPath = `${nextcloudUtils.NEXTCLOUD_DATA_ROOT}/${entry.name}/${nextcloudUtils.NEXTCLOUD_USER_FILES}`;
+		if (!entry.isDirectory() || !snapshotPathsUtils.isBrowsable(target, relPath)) {
 			continue;
 		}
 
@@ -199,7 +198,7 @@ const listRoots = async () => {
 };
 
 const listFolders = async (config = {}) => {
-	const target = resolveTarget(config.dataset);
+	const target = snapshotPathsUtils.resolveTarget(config.dataset);
 	if (!config.path && target.isNextcloud) {
 		return { status: 'succeeded', folders: await listRoots() };
 	}
@@ -215,7 +214,7 @@ const listFolders = async (config = {}) => {
 };
 
 const inspect = async (config = {}) => {
-	const target = resolveTarget(config.dataset);
+	const target = snapshotPathsUtils.resolveTarget(config.dataset);
 	const source = await resolveSource(target, config.snapshotPath);
 	const destination = await resolveDestination(target, config.destination);
 	const name = restoredName(target, source.relPath);
@@ -254,7 +253,7 @@ const escapeHtml = (text) => {
 
 const restoreFile = async (job, module) => {
 	const { config = {} } = job.data;
-	const target = resolveTarget(config.dataset);
+	const target = snapshotPathsUtils.resolveTarget(config.dataset);
 	const source = await resolveSource(target, config.snapshotPath);
 	const destination = await resolveDestination(target, config.destination);
 	const name = restoredName(target, source.relPath);
@@ -384,9 +383,9 @@ const copySelection = async (job, module, root, selection, container, mode) => {
 
 const restoreItems = async (job, module) => {
 	const { config = {} } = job.data;
-	const target = resolveTarget(config.dataset);
-	const root = await resolveSnapshotRoot(target, config.snapshot);
-	const selection = await resolveSelection(target, root, config, (relPath) => { return !target.isNextcloud || isUserFilesPath(relPath); });
+	const target = snapshotPathsUtils.resolveTarget(config.dataset);
+	const root = await snapshotPathsUtils.resolveSnapshotRoot(target, config.snapshot);
+	const selection = await snapshotPathsUtils.resolveSelection(target, root, config, (relPath) => { return !target.isNextcloud || snapshotPathsUtils.isUserFilesPath(relPath); });
 	const destination = await resolveDestination(target, config.destination);
 	await module.updateJobProgress(job, 'Restoring files...');
 	const created = [];
@@ -400,7 +399,7 @@ const restoreItems = async (job, module) => {
 		container = await createRestoreFolder(folder, config.snapshot, destination.stats);
 		const count = await copySelection(job, module, root, selection, container, destination.stats.mode & 0o7777);
 		if (target.isNextcloud) {
-			await execa('chown', ['-R', '-h', '--', OWNER, container]);
+			await execa('chown', ['-R', '-h', '--', ownerUtils.OWNER, container]);
 		}
 		const location = `${locationOf(target, config.destination)}/${path.basename(container)}`;
 		return `${count} ${count === 1 ? 'file' : 'files'} restored to ${escapeHtml(location)}.`;

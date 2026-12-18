@@ -3,8 +3,8 @@ import * as nodeDatabase from './node.js';
 import Configuration from './models/Configuration.js';
 import Session from './models/Session.js';
 import { Application, Shortcut, ItemOrder } from './models/associations.js';
-import * as traefikConfig from '../utils/traefik_config.js';
-import { getCoreApps } from '../utils/core_apps.js';
+import * as traefikConfigUtils from '../utils/traefik_config.js';
+import * as coreAppsUtils from '../utils/core_apps.js';
 import { createLog } from '../utils/log.js';
 
 const log = createLog('database:data_service');
@@ -31,7 +31,7 @@ class DataService {
 			await ItemOrder.sync({ force: false });
 			await Session.sync({ force: false });
 			log.info(`Database models synchronized.`);
-			await Application.update({ canBeRemoved: false }, { where: { name: getCoreApps(), canBeRemoved: true } });
+			await Application.update({ canBeRemoved: false }, { where: { name: coreAppsUtils.getCoreApps(), canBeRemoved: true } });
 			return true;
 		} catch (error) {
 			log.error(`Unable to connect to the database:`, error);
@@ -241,7 +241,7 @@ class DataService {
 			const shortcuts = await Shortcut.findAll({
 				raw: true
 			});
-			return await traefikConfig.enrichShortcuts(shortcuts);
+			return await traefikConfigUtils.enrichShortcuts(shortcuts);
 		} catch (error) {
 			log.error(`Error reading shortcuts from database:`, error);
 			return [];
@@ -293,22 +293,22 @@ class DataService {
 			
 			// Handle Traefik config
 			// Find existing config using OLD url (if updating) or new url (if creating)
-			const configs = await traefikConfig.readAll();
+			const configs = await traefikConfigUtils.readAll();
 			const oldUrl = existingShortcut?.url || shortcutFields.url;
-			const existingConfig = configs.find((c) => traefikConfig.match(c, { url: oldUrl }));
+			const existingConfig = configs.find((c) => traefikConfigUtils.match(c, { url: oldUrl }));
 			
 			if (traefik === null) {
 				// Explicitly set to null - delete existing config
 				if (existingConfig) {
-					await traefikConfig.remove(existingConfig.subdomain);
+					await traefikConfigUtils.remove(existingConfig.subdomain);
 				}
 			} else if (traefik) {
 				// Delete old config if subdomain changed
 				if (existingConfig && existingConfig.subdomain !== traefik.subdomain) {
-					await traefikConfig.remove(existingConfig.subdomain);
+					await traefikConfigUtils.remove(existingConfig.subdomain);
 				}
 				// Write new/updated config using subdomain as filename
-				await traefikConfig.write(traefik.subdomain, {
+				await traefikConfigUtils.write(traefik.subdomain, {
 					subdomain: traefik.subdomain,
 					backendUrl: traefik.backendUrl,
 					isAuthRequired: traefik.isAuthRequired ?? true,
@@ -337,10 +337,10 @@ class DataService {
 			}
 			
 			// Find and delete associated Traefik config file (if it exists)
-			const configs = await traefikConfig.readAll();
-			const existingConfig = configs.find((c) => traefikConfig.match(c, { url: shortcut.url }));
+			const configs = await traefikConfigUtils.readAll();
+			const existingConfig = configs.find((c) => traefikConfigUtils.match(c, { url: shortcut.url }));
 			if (existingConfig) {
-				await traefikConfig.remove(existingConfig.subdomain);
+				await traefikConfigUtils.remove(existingConfig.subdomain);
 			}
 			
 			await DataService.deleteItemOrder(shortcut.id, 'shortcut');
@@ -412,7 +412,7 @@ class DataService {
 				const data = shortcut.get({ plain: true });
 				return { ...data, type: 'shortcut', order: orderOf('shortcut', data.id) };
 			});
-			const enrichedShortcutEntries = await traefikConfig.enrichShortcuts(shortcutEntries);
+			const enrichedShortcutEntries = await traefikConfigUtils.enrichShortcuts(shortcutEntries);
 			return [...appEntries, ...enrichedShortcutEntries];
 		} catch (error) {
 			log.error(`Error getting configured items:`, error);

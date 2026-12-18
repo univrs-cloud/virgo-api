@@ -1,18 +1,18 @@
 import os from 'os';
 import { promises as fs } from 'fs';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:arc');
 
 const ARC_MAX_FILE = '/sys/module/zfs/parameters/zfs_arc_max';
-const ARCSTATS_FILE = '/proc/spl/kstat/zfs/arcstats';
 const MODPROBE_FILE = '/etc/modprobe.d/zfs.conf';
 const MIN_ARC_MAX = 64 * 1024 * 1024;
 const ARC_MAX_OPTION = /^(options\s+zfs\s+.*\bzfs_arc_max=)\d+/m;
 
 const loadArc = async (module) => {
 	try {
-		const arcstats = await fs.readFile(ARCSTATS_FILE, 'utf8');
+		const arcstats = await fs.readFile(poolUtils.ARCSTATS_FILE, 'utf8');
 		const readArcstat = (key) => {
 			return Number(new RegExp(`^${key}\\s+\\d+\\s+(\\d+)$`, 'm').exec(arcstats)?.[1]);
 		};

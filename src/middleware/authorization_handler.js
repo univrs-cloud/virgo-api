@@ -1,9 +1,9 @@
 import { isIP } from 'net';
-import * as setup from '../utils/setup_state.js';
-import * as authelia from '../utils/authelia.js';
-import * as sessions from '../utils/sessions.js';
-import * as traefikConfig from '../utils/traefik_config.js';
-import { isPrivateAddress } from '../utils/private_address.js';
+import * as setupStateUtils from '../utils/setup_state.js';
+import * as autheliaUtils from '../utils/authelia.js';
+import * as sessionsUtils from '../utils/sessions.js';
+import * as traefikConfigUtils from '../utils/traefik_config.js';
+import * as privateAddressUtils from '../utils/private_address.js';
 
 /**
  * Turns an unauthorized visitor away from the node's pages, the way the proxy does for every app it
@@ -30,7 +30,7 @@ const requestedUrl = (req) => {
  * scoped to a domain it is not visiting. Nothing to ask before Authelia is installed, and nothing it
  * could answer: the wizard is reached by address. */
 const cookieDomain = (req) => {
-	const domain = (setup.isCompleted() ? authelia.getCookieDomain() : undefined);
+	const domain = (setupStateUtils.isCompleted() ? autheliaUtils.getCookieDomain() : undefined);
 	const isWithin = (domain && (req.hostname === domain || req.hostname.endsWith(`.${domain}`)));
 	return (isWithin ? domain : req.hostname);
 };
@@ -39,12 +39,12 @@ const cookieDomain = (req) => {
  * spoken to anything. Removed rather than emptied when nobody is, and at every reach: the session it
  * copies may have been established when the node answered to another name. */
 const isClusterAddress = (req) => {
-	const clusterDomain = (setup.isCompleted() ? traefikConfig.getClusterDomain() : null);
+	const clusterDomain = (setupStateUtils.isCompleted() ? traefikConfigUtils.getClusterDomain() : null);
 	return Boolean(clusterDomain) && String(req.hostname || '').toLowerCase() === clusterDomain.toLowerCase();
 };
 
 const cookieName = (req) => {
-	const host = ((!isClusterAddress(req) && setup.isCompleted() && traefikConfig.getDomain()) || req.hostname);
+	const host = ((!isClusterAddress(req) && setupStateUtils.isCompleted() && traefikConfigUtils.getDomain()) || req.hostname);
 	return `account_${host.toLowerCase().split('.')[0]}`;
 };
 
@@ -84,7 +84,7 @@ const isOnDomain = (hostname, domain) => {
 };
 
 const domainRedirect = (req) => {
-	const domain = traefikConfig.getDomain();
+	const domain = traefikConfigUtils.getDomain();
 	if (!domain || isOnDomain(req.hostname, domain) || isClusterAddress(req)) {
 		return null;
 	}
@@ -101,7 +101,7 @@ export default async (req, res, next) => {
 		return;
 	}
 
-	if (setup.isCompleted()) {
+	if (setupStateUtils.isCompleted()) {
 		const location = domainRedirect(req);
 		if (location) {
 			res.redirect(location);
@@ -116,14 +116,14 @@ export default async (req, res, next) => {
 
 	// Nobody is signed in to an appliance still being set up, and there is nothing installed to ask
 	// about it: the wizard reaches the node by address, before any of this exists.
-	if (!setup.isCompleted()) {
+	if (!setupStateUtils.isCompleted()) {
 		await writeAccount(req, res);
 		next();
 		return;
 	}
 
 	try {
-		const { isAllowed, location, identity } = await authelia.authorize({
+		const { isAllowed, location, identity } = await autheliaUtils.authorize({
 			fqdn: req.hostname,
 			uri: req.originalUrl,
 			clientAddress: req.ip,
@@ -131,8 +131,8 @@ export default async (req, res, next) => {
 		});
 		await writeAccount(req, res, identity);
 		if (identity) {
-			const sessionId = authelia.getSessionId({ cookie: req.headers.cookie });
-			sessions.touch({ sessionId, ipAddress: req.ip, userAgent: req.headers['user-agent'] }).catch(() => {});
+			const sessionId = autheliaUtils.getSessionId({ cookie: req.headers.cookie });
+			sessionsUtils.touch({ sessionId, ipAddress: req.ip, userAgent: req.headers['user-agent'] }).catch(() => {});
 		}
 		if (isAllowed) {
 			next();
@@ -146,7 +146,7 @@ export default async (req, res, next) => {
 		// Nobody can be identified while Authelia is unreachable, so nobody is let in. The exception is
 		// the local network, which still gets the pages: its socket is only ever the local tier, so it can
 		// watch the node's state but not act on it, and nobody can sign in until Authelia is back.
-		if (isPrivateAddress(req.ip)) {
+		if (privateAddressUtils.isPrivateAddress(req.ip)) {
 			next();
 			return;
 		}

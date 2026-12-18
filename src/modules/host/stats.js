@@ -2,6 +2,8 @@ import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
 import StatsService from '../../database/stats_service.js';
+import * as networkUtils from '../../utils/network.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:stats');
@@ -10,8 +12,6 @@ const SAMPLE_INTERVAL_MS = 1000;
 const SAVE_INTERVAL_MS = 60 * 1000;
 const HISTORY_MS = 60 * 60 * 1000;
 const MEMINFO_FILE = '/proc/meminfo';
-const ARCSTATS_FILE = '/proc/spl/kstat/zfs/arcstats';
-const NETWORK_DIR = '/sys/class/net';
 const THERMAL_DIR = '/sys/class/thermal';
 const HWMON_DIR = '/sys/class/hwmon';
 const FAN_DIR = '/sys/devices/platform/cooling_fan/hwmon';
@@ -59,7 +59,7 @@ const readMemory = async () => {
 
 const readArcSize = async () => {
 	try {
-		const arcstats = await fs.readFile(ARCSTATS_FILE, 'utf8');
+		const arcstats = await fs.readFile(poolUtils.ARCSTATS_FILE, 'utf8');
 		return Number(/^size\s+\d+\s+(\d+)$/m.exec(arcstats)?.[1] || 0);
 	} catch (error) {
 		return 0;
@@ -82,7 +82,7 @@ const readNetworkBytes = async (module) => {
 
 	try {
 		const [rx, tx] = await Promise.all(['rx_bytes', 'tx_bytes'].map(async (counter) => {
-			return Number(await fs.readFile(path.join(NETWORK_DIR, defaultInterface, 'statistics', counter), 'utf8'));
+			return Number(await fs.readFile(path.join(networkUtils.SYS_CLASS_NET, defaultInterface, 'statistics', counter), 'utf8'));
 		}));
 		return { interface: defaultInterface, rx, tx };
 	} catch (error) {

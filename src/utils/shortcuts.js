@@ -1,7 +1,7 @@
 import os from 'os';
 import DataService from '../database/data_service.js';
-import * as traefikConfig from './traefik_config.js';
-import { holdsVirtualIp } from './virtual_ip.js';
+import * as traefikConfigUtils from './traefik_config.js';
+import * as virtualIpUtils from './virtual_ip.js';
 
 const readNodeNames = async () => {
 	const peers = ((await DataService.getConfiguration()).peers || []);
@@ -15,7 +15,7 @@ const assertSubdomainFree = async (subdomain) => {
 };
 
 const getShortcutOwner = async (url) => {
-	const clusterDomain = String(traefikConfig.getClusterDomain() || '').toLowerCase();
+	const clusterDomain = String(traefikConfigUtils.getClusterDomain() || '').toLowerCase();
 	let hostname = '';
 	try {
 		hostname = new URL(String(url || '')).hostname.toLowerCase();
@@ -37,7 +37,7 @@ const assertShortcutHere = async (url) => {
 		throw new Error(`This address belongs to ${owner}. Create or change the shortcut on ${owner}.`);
 	}
 
-	if (!owner && !await holdsVirtualIp()) {
+	if (!owner && !await virtualIpUtils.holdsVirtualIp()) {
 		throw new Error('Shortcuts shared by the cluster are created and changed on the node holding the virtual IP.');
 	}
 };

@@ -1,7 +1,7 @@
 import { createDatabase } from './connection.js';
-import { NODE_CONFIG_DIR } from '../utils/pool.js';
+import * as poolUtils from '../utils/pool.js';
 
-const { sequelize, hasPool, open, ensureOpen } = createDatabase({ file: `${NODE_CONFIG_DIR}/virgo.db`, logName: 'database', label: 'the database' });
+const { sequelize, hasPool, open, ensureOpen } = createDatabase({ file: `${poolUtils.NODE_CONFIG_DIR}/virgo.db`, logName: 'database', label: 'the database' });
 
 if (hasPool()) {
 	await open();

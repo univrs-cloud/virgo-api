@@ -2,8 +2,8 @@ import path from 'path';
 import { lstat, readdir, realpath } from 'fs/promises';
 import { execa } from 'execa';
 import camelcaseKeys from 'camelcase-keys';
-import { NEXTCLOUD_DATA_ROOT, NEXTCLOUD_USER_FILES } from '../../utils/nextcloud.js';
-import { isBrowsable, isCleanFolder, resolveTarget, resolveSnapshotRoot } from '../../utils/snapshot_paths.js';
+import * as nextcloudUtils from '../../utils/nextcloud.js';
+import * as snapshotPathsUtils from '../../utils/snapshot_paths.js';
 
 const STAT_CONCURRENCY = 64;
 const STATES = ['deleted', 'modified', 'renamed', 'moved'];
@@ -14,7 +14,7 @@ const byName = (a, b) => {
 };
 
 const resolveFolder = async (target, root, relPath) => {
-	if (!isCleanFolder(relPath) || !isBrowsable(target, relPath)) {
+	if (!snapshotPathsUtils.isCleanFolder(relPath) || !snapshotPathsUtils.isBrowsable(target, relPath)) {
 		throw new Error('Invalid folder.');
 	}
 
@@ -56,16 +56,16 @@ const summarize = async (target, snapshot, relPath) => {
 const listUsers = async (root) => {
 	let entries;
 	try {
-		entries = await readdir(`${root}${NEXTCLOUD_DATA_ROOT}`, { withFileTypes: true });
+		entries = await readdir(`${root}${nextcloudUtils.NEXTCLOUD_DATA_ROOT}`, { withFileTypes: true });
 	} catch (error) {
 		return [];
 	}
 
-	const target = resolveTarget();
+	const target = snapshotPathsUtils.resolveTarget();
 	const users = [];
 	for (const entry of entries) {
-		const relPath = `${NEXTCLOUD_DATA_ROOT}/${entry.name}/${NEXTCLOUD_USER_FILES}`;
-		if (!entry.isDirectory() || !isBrowsable(target, relPath)) {
+		const relPath = `${nextcloudUtils.NEXTCLOUD_DATA_ROOT}/${entry.name}/${nextcloudUtils.NEXTCLOUD_USER_FILES}`;
+		if (!entry.isDirectory() || !snapshotPathsUtils.isBrowsable(target, relPath)) {
 			continue;
 		}
 
@@ -97,8 +97,8 @@ const describeFiles = async (folder, relPath, names) => {
 };
 
 const browse = async (config = {}) => {
-	const target = resolveTarget(config.dataset);
-	const root = await resolveSnapshotRoot(target, config.snapshot);
+	const target = snapshotPathsUtils.resolveTarget(config.dataset);
+	const root = await snapshotPathsUtils.resolveSnapshotRoot(target, config.snapshot);
 	if (!config.path && target.isNextcloud) {
 		return { status: 'succeeded', isIndexed: true, isDeleted: false, movedTo: null, folders: await listUsers(root), files: [] };
 	}
@@ -150,8 +150,8 @@ const describeChange = async (root, folder, change) => {
 };
 
 const changes = async (config = {}) => {
-	const target = resolveTarget(config.dataset);
-	const root = await resolveSnapshotRoot(target, config.snapshot);
+	const target = snapshotPathsUtils.resolveTarget(config.dataset);
+	const root = await snapshotPathsUtils.resolveSnapshotRoot(target, config.snapshot);
 	const relPath = config.path || '';
 	await resolveFolder(target, root, relPath);
 

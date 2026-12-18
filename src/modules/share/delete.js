@@ -1,8 +1,8 @@
 import fs from 'fs';
 import ini from 'ini';
 import { execa } from 'execa';
-import * as sanoid from '../../utils/sanoid.js';
-import { BACKUP_DISKS_DIR } from '../../utils/pool.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
+import * as poolUtils from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('share:delete');
@@ -33,7 +33,7 @@ const deleteFolder = async (job, module) => {
 	if (isVirgoManagedDataset) {
 		await execa('zfs', ['destroy', '-r', dataset]);
 		try {
-			await sanoid.removeSection(dataset);
+			await sanoidUtils.removeSection(dataset);
 		} catch (error) {
 			log.error(`Could not remove the ${dataset} snapshots configuration: ${error.message}`);
 		}
@@ -70,7 +70,7 @@ const deleteBackupDisk = async (job, module) => {
 		throw new Error(`Backup disk "${share.comment}" has no path.`);
 	}
 
-	const path = (share.path.startsWith(`${BACKUP_DISKS_DIR}/`) ? share.path : null);
+	const path = (share.path.startsWith(`${poolUtils.BACKUP_DISKS_DIR}/`) ? share.path : null);
 	const dataset = await module.pathToZfsDataset(path);
 	if (dataset === null) {
 		throw new Error(`Cannot derive dataset from path "${share.path}".`);
@@ -79,7 +79,7 @@ const deleteBackupDisk = async (job, module) => {
 	await module.updateJobProgress(job, `Deleting backup disk ${share.comment}...`);
 	await execa('zfs', ['destroy', '-r', dataset]);
 	try {
-		await sanoid.removeSection(dataset);
+		await sanoidUtils.removeSection(dataset);
 	} catch (error) {
 		log.error(`Could not remove the ${dataset} snapshots configuration: ${error.message}`);
 	}

@@ -1,7 +1,7 @@
-import { APPS_DATASET, APPS_DIR } from './pool.js';
+import * as poolUtils from './pool.js';
 
-const NEXTCLOUD_DATASET = `${APPS_DATASET}/nextcloud`;
-const NEXTCLOUD_DIR = `${APPS_DIR}/nextcloud`;
+const NEXTCLOUD_DATASET = `${poolUtils.APPS_DATASET}/nextcloud`;
+const NEXTCLOUD_DIR = `${poolUtils.APPS_DIR}/nextcloud`;
 const NEXTCLOUD_DATA_ROOT = '/data';
 const NEXTCLOUD_DATA_DIR = `${NEXTCLOUD_DIR}${NEXTCLOUD_DATA_ROOT}`;
 const NEXTCLOUD_USER_FILES = 'files';

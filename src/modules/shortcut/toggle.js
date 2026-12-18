@@ -1,6 +1,6 @@
 import DataService from '../../database/data_service.js';
-import * as traefikConfig from '../../utils/traefik_config.js';
-import { assertShortcutHere } from '../../utils/shortcuts.js';
+import * as traefikConfigUtils from '../../utils/traefik_config.js';
+import * as shortcutsUtils from '../../utils/shortcuts.js';
 
 const toggleShortcut = async (job, module) => {
 	const { config } = job.data;
@@ -9,15 +9,15 @@ const toggleShortcut = async (job, module) => {
 		throw new Error(`Shortcut not found.`);
 	}
 
-	await assertShortcutHere(existingShortcut.url);
-	const existingConfig = (await traefikConfig.readAll()).find((entry) => { return traefikConfig.match(entry, existingShortcut); });
+	await shortcutsUtils.assertShortcutHere(existingShortcut.url);
+	const existingConfig = (await traefikConfigUtils.readAll()).find((entry) => { return traefikConfigUtils.match(entry, existingShortcut); });
 	if (!existingConfig) {
 		throw new Error(`${existingShortcut.title} shortcut doesn't use the proxy.`);
 	}
 
 	const isEnabled = (config.isEnabled === true);
 	await module.updateJobProgress(job, `${existingShortcut.title} shortcut is ${(isEnabled ? 'enabling' : 'disabling')}...`);
-	if (!await traefikConfig.setEnabled(existingConfig.name, isEnabled)) {
+	if (!await traefikConfigUtils.setEnabled(existingConfig.name, isEnabled)) {
 		throw new Error(`${existingShortcut.title} shortcut could not be ${(isEnabled ? 'enabled' : 'disabled')}, try again.`);
 	}
 

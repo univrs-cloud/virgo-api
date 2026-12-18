@@ -1,5 +1,5 @@
 import DataService from '../../database/data_service.js';
-import { assertShortcutHere, readReceivedShortcuts } from '../../utils/shortcuts.js';
+import * as shortcutsUtils from '../../utils/shortcuts.js';
 
 const deleteShortcut = async (job, module) => {
 	const { config } = job.data;
@@ -8,8 +8,8 @@ const deleteShortcut = async (job, module) => {
 		throw new Error(`Shortcut not found.`);
 	}
 
-	if ((await readReceivedShortcuts()).includes(existingShortcut.name)) {
-		await assertShortcutHere(existingShortcut.url);
+	if ((await shortcutsUtils.readReceivedShortcuts()).includes(existingShortcut.name)) {
+		await shortcutsUtils.assertShortcutHere(existingShortcut.url);
 	}
 
 	await module.updateJobProgress(job, `${existingShortcut.title} shortcut is deleting...`);

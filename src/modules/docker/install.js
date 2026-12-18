@@ -9,12 +9,12 @@ import validator from 'validator';
 import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
-import { isCoreApp } from '../../utils/core_apps.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { NODE_SCOPE } from '../../utils/pool.js';
-import * as sanoid from '../../utils/sanoid.js';
+import * as coreAppsUtils from '../../utils/core_apps.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as poolUtils from '../../utils/pool.js';
+import * as sanoidUtils from '../../utils/sanoid.js';
 import { createLog } from '../../utils/log.js';
-import { formatPortConflicts, getPortConflicts } from '../../utils/port_conflicts.js';
+import * as portConflictsUtils from '../../utils/port_conflicts.js';
 
 const log = createLog('docker:install');
 
@@ -52,7 +52,7 @@ const installApp = async (job, module) => {
 		throw new Error(`App template not found.`);
 	}
 
-	if (template.scope?.toLowerCase() !== NODE_SCOPE && !await holdsVirtualIp()) {
+	if (template.scope?.toLowerCase() !== poolUtils.NODE_SCOPE && !await virtualIpUtils.holdsVirtualIp()) {
 		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 
@@ -71,9 +71,9 @@ const install = async (job, module, template, name, title) => {
 		throw new Error(`App already installed.`);
 	}
 	const containers = camelcaseKeys(await docker.listContainers({ all: true }), { deep: true });
-	const conflicts = getPortConflicts(template.ports, containers, module.getState('configured'), name);
+	const conflicts = portConflictsUtils.getPortConflicts(template.ports, containers, module.getState('configured'), name);
 	if (conflicts.length > 0) {
-		throw new Error(formatPortConflicts(conflicts, 'installing this app'));
+		throw new Error(portConflictsUtils.formatPortConflicts(conflicts, 'installing this app'));
 	}
 
 	await module.updateJobProgress(job, `${title} installation starting...`);
@@ -153,9 +153,9 @@ const install = async (job, module, template, name, title) => {
 	});
 
 	try {
-		const policies = await sanoid.getPolicies([dataset]);
+		const policies = await sanoidUtils.getPolicies([dataset]);
 		if (policies[dataset]?.mode === 'paused' && !existingApp) {
-			await sanoid.setMode(dataset, 'enabled');
+			await sanoidUtils.setMode(dataset, 'enabled');
 		}
 	} catch (error) {
 		log.error(`Could not set the ${name} snapshots configuration: ${error.message}`);
@@ -169,7 +169,7 @@ const install = async (job, module, template, name, title) => {
 	}
 	const app = {
 		name: name,
-		canBeRemoved: !isCoreApp(name),
+		canBeRemoved: !coreAppsUtils.isCoreApp(name),
 		canEmbed: (typeof template.embed === 'boolean' ? template.embed : null),
 		category: template.categories.find((_, index) => { return index === 0; }),
 		icon: icon,

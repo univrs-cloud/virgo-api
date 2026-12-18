@@ -2,7 +2,7 @@ import { promises as fs } from 'fs';
 import net from 'net';
 import path from 'path';
 import { execa } from 'execa';
-import * as certificate from '../../utils/certificate.js';
+import * as certificateUtils from '../../utils/certificate.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:traefik');
@@ -161,7 +161,7 @@ const readBans = async (module, container) => {
 };
 
 const readCertificates = async () => {
-	certificates = await certificate.list();
+	certificates = await certificateUtils.list();
 };
 
 const loadState = async (module) => {
@@ -266,7 +266,7 @@ const removeUnusedCertificates = async (job, module) => {
 		const requested = (Array.isArray(config.certificates) ? config.certificates : []).map((item) => {
 			return `${String(item?.resolver ?? '').toLowerCase()}:${(Array.isArray(item?.domains) ? item.domains : []).map((domain) => { return String(domain).toLowerCase(); }).join(',')}`;
 		});
-		const unused = (await certificate.list()).certificates.filter((item) => {
+		const unused = (await certificateUtils.list()).certificates.filter((item) => {
 			return item.usedBy.length === 0 && requested.includes(`${item.resolver}:${item.domains.join(',')}`);
 		});
 		if (unused.length === 0) {
@@ -283,7 +283,7 @@ const removeUnusedCertificates = async (job, module) => {
 		let removed = 0;
 		try {
 			await module.updateJobProgress(job, 'Removing unused certificates...');
-			removed = await certificate.remove(unused);
+			removed = await certificateUtils.remove(unused);
 		} finally {
 			await module.updateJobProgress(job, 'Starting Traefik...');
 			await execa('docker', ['start', container.id]);

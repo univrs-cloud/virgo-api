@@ -5,7 +5,7 @@ import camelcaseKeys from 'camelcase-keys';
 import config from '../config.js';
 import docker from '../src/utils/docker_client.js';
 import { getSnapshotsQueueName } from '../src/queues.js';
-import { APPS_DATASET, IMAGES_PROPERTY, REPLICATED_PARENTS } from '../src/utils/pool.js';
+import * as poolUtils from '../src/utils/pool.js';
 
 const isChildOf = (dataset, parent) => {
 	const prefix = `${parent}/`;
@@ -13,7 +13,7 @@ const isChildOf = (dataset, parent) => {
 };
 
 const recordDigests = async (datasets, snapshotNames) => {
-	const appDatasets = datasets.filter((dataset) => { return isChildOf(dataset, APPS_DATASET); });
+	const appDatasets = datasets.filter((dataset) => { return isChildOf(dataset, poolUtils.APPS_DATASET); });
 	if (!appDatasets.length) {
 		return;
 	}
@@ -21,7 +21,7 @@ const recordDigests = async (datasets, snapshotNames) => {
 	try {
 		const images = camelcaseKeys(await docker.listImages({ all: true, digests: true }), { deep: true });
 		for (const dataset of appDatasets) {
-			const name = dataset.slice(APPS_DATASET.length + 1).toLowerCase();
+			const name = dataset.slice(poolUtils.APPS_DATASET.length + 1).toLowerCase();
 			const containers = camelcaseKeys(await docker.listContainers({ all: true, filters: { label: [`com.docker.compose.project=${name}`] } }), { deep: true });
 			const serviceImageDigests = {};
 			for (const container of containers) {
@@ -35,7 +35,7 @@ const recordDigests = async (datasets, snapshotNames) => {
 				continue;
 			}
 
-			execaSync('zfs', ['set', `${IMAGES_PROPERTY}=${JSON.stringify(serviceImageDigests)}`, ...snapshotNames.map((snapshotName) => { return `${dataset}@${snapshotName}`; })]);
+			execaSync('zfs', ['set', `${poolUtils.IMAGES_PROPERTY}=${JSON.stringify(serviceImageDigests)}`, ...snapshotNames.map((snapshotName) => { return `${dataset}@${snapshotName}`; })]);
 		}
 	} catch (error) {
 		console.error('Could not record the snapshot images:', error.message || error);
@@ -45,7 +45,7 @@ const recordDigests = async (datasets, snapshotNames) => {
 
 const queueReplicationCheck = async (datasets) => {
 	const isReplicated = datasets.some((dataset) => {
-		return REPLICATED_PARENTS.some((parent) => { return isChildOf(dataset, parent); });
+		return poolUtils.REPLICATED_PARENTS.some((parent) => { return isChildOf(dataset, parent); });
 	});
 	if (!isReplicated) {
 		return;

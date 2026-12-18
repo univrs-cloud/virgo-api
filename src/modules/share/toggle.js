@@ -1,7 +1,7 @@
 import fs from 'fs';
 import ini from 'ini';
 import { execa } from 'execa';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
 
 const toggleShare = async (job, module) => {
 	const { config } = job.data;
@@ -29,7 +29,7 @@ const toggleShare = async (job, module) => {
 	}
 
 	const isEnabled = (config.isEnabled === true);
-	if (isEnabled && !await holdsVirtualIp()) {
+	if (isEnabled && !await virtualIpUtils.holdsVirtualIp()) {
 		throw new Error('Shares are turned on only on the node holding the virtual IP.');
 	}
 
