@@ -28,7 +28,7 @@ let hostModule = null;
 let syncing = false;
 let syncAgain = false;
 let lock = Promise.resolve();
-const exchanged = new Set();
+const exchanged = new Map();
 
 const exclusive = (task) => {
 	const run = lock.then(task);
@@ -42,6 +42,10 @@ const prepareLocally = async (task) => {
 	} catch (error) {
 		throw new Error('This node could not prepare its backups. Try again, or restart it if it keeps failing.', { cause: error });
 	}
+};
+
+const fingerprint = (own) => {
+	return `${own.publicKey} ${own.hostKey}`;
 };
 
 const readKey = async (filePath) => {
@@ -221,7 +225,12 @@ const exchangeWith = async (peer, own) => {
 	}
 
 	await prepareLocally(() => { return storeIdentity(peer.id, identity.publicKey, identity.hostKey); });
+	exchanged.set(peer.id, fingerprint(own));
 	log.info(`Exchanged backup keys with ${peer.name || peer.address} (${peer.id}).`);
+};
+
+const isExchanged = async (peerId, own) => {
+	return exchanged.get(peerId) === fingerprint(own) && (await readIdentities()).some((entry) => { return entry.id === peerId; });
 };
 
 const sync = async () => {
@@ -235,10 +244,22 @@ const sync = async () => {
 		do {
 			syncAgain = false;
 			const own = await exclusive(ensureLocal);
-			const peers = await readReachablePeers();
-			log.info(`Exchanging backup keys with ${peers.length} node(s).`);
-			for (const peer of (own ? peers : [])) {
-				exchanged.add(peer.id);
+			const peers = [];
+			for (const peer of (own ? await readReachablePeers() : [])) {
+				if (!(await isExchanged(peer.id, own))) {
+					peers.push(peer);
+				}
+			}
+
+			if (peers.length) {
+				log.info(`Exchanging backup keys with ${peers.length} node(s).`);
+			}
+
+			for (const peer of peers) {
+				if (await isExchanged(peer.id, own)) {
+					continue;
+				}
+
 				try {
 					await exchangeWith(peer, own);
 				} catch (error) {
@@ -265,6 +286,10 @@ const exchange = async (peerId, payload) => {
 		return await exclusive(async () => {
 			const own = await ensureLocal();
 			await storeIdentity(peerId, identity.publicKey, identity.hostKey);
+			if (own) {
+				exchanged.set(peerId, fingerprint(own));
+			}
+
 			await writeAccess();
 			log.info(`Received backup keys from ${peerId} and sent this node's keys back.`);
 			return own;
@@ -306,12 +331,12 @@ const register = (module) => {
 	});
 	module.eventEmitter.on('host:discovery:updated', async (nodes) => {
 		const visible = new Set((nodes || []).map((node) => { return node.id; }));
-		exchanged.forEach((peerId) => {
-			if (!visible.has(peerId)) {
-				exchanged.delete(peerId);
+		const { peers } = await DataService.getConfiguration();
+		(peers || []).forEach((peer) => {
+			if (!visible.has(peer.id)) {
+				exchanged.delete(peer.id);
 			}
 		});
-		const { peers } = await DataService.getConfiguration();
 		if ((peers || []).some((peer) => { return visible.has(peer.id) && !exchanged.has(peer.id); })) {
 			sync();
 		}
