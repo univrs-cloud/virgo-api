@@ -1,10 +1,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
-import * as discovery from './discovery.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { createPeerSync, visiblePeers, externalRecipients } from '../../utils/peer_sync.js';
 import { writeFileAtomic } from '../../utils/atomic_file.js';
-import { POOL_SETTINGS_DIR, RECEIVED_SETTINGS_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
+import { NODE_CONFIG_DIR, RECEIVED_SETTINGS_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:users');
@@ -16,7 +13,7 @@ let hostModule = null;
 
 const readUsers = async () => {
 	try {
-		const records = JSON.parse(await fs.readFile(path.join(POOL_SETTINGS_DIR, USERS_FILE), 'utf8'));
+		const records = JSON.parse(await fs.readFile(path.join(NODE_CONFIG_DIR, USERS_FILE), 'utf8'));
 		return (Array.isArray(records) ? records : null);
 	} catch (error) {
 		return null;
@@ -27,18 +24,10 @@ const writeUsers = async (directory, records) => {
 	await writeFileAtomic(path.join(directory, USERS_FILE), `${JSON.stringify(records, null, '\t')}\n`);
 };
 
-const sync = createPeerSync({
-	log,
-	label: 'the users',
-	event: 'users:sync',
-	recipients: (configuration, visible) => { return [...visiblePeers(configuration, visible), ...externalRecipients(configuration)]; },
-	buildPayload: async () => {
-		const users = await readUsers();
-		return (users ? { users } : null);
-	},
-	discover: () => { return discovery.discover(); },
-	call: (peerId, event, payload) => { return hostModule.getPlugin('peer').call(peerId, event, payload); }
-});
+const buildPayload = async () => {
+	const users = await readUsers();
+	return (users ? { users } : null);
+};
 
 const readIncoming = (payload) => {
 	return (Array.isArray(payload?.users) ? payload.users : []).filter((record) => {
@@ -47,15 +36,6 @@ const readIncoming = (payload) => {
 };
 
 const receive = async (peer, payload) => {
-	if (await holdsVirtualIp()) {
-		return { status: 'failed', message: 'This node holds the virtual IP and keeps its own users.' };
-	}
-
-	const sender = discovery.discover().find((node) => { return node.id === peer.id; });
-	if (!sender?.holdsVirtualIp) {
-		return { status: 'failed', message: 'Users are only taken from the node holding the virtual IP.' };
-	}
-
 	try {
 		await writeUsers(RECEIVED_SETTINGS_DIR, readIncoming(payload));
 	} catch (error) {
@@ -80,28 +60,12 @@ const keep = async (peer, payload) => {
 
 const register = (module) => {
 	hostModule = module;
-	sync();
-	module.eventEmitter
-		.on('users:file:updated', () => {
-			sync();
-		})
-		.on('host:peers:updated', () => {
-			sync();
-		})
-		.on('host:peers:external:updated', () => {
-			sync();
-		})
-		.on('host:network:virtualIp:updated', () => {
-			sync();
-		})
-		.on('host:discovery:updated', () => {
-			sync();
-		});
 };
 
 export default {
 	name: 'users',
 	register,
+	buildPayload,
 	receive,
 	keep
 };

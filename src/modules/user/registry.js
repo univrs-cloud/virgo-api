@@ -7,16 +7,16 @@ import linuxSysUser from 'linux-sys-user';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
 import * as twoFactor from '../../utils/two_factor.js';
 import { writeFileAtomic } from '../../utils/atomic_file.js';
-import { POOL_NAME, POOL_SETTINGS_DIR, RECEIVED_SETTINGS_DIR } from '../../utils/pool.js';
+import { POOL_NAME, NODE_CONFIG_DIR, RECEIVED_SETTINGS_DIR } from '../../utils/pool.js';
 import { OWNER_UID } from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('user:registry');
 
 const linuxUser = linuxSysUser.promise();
-const USERS_PATH = path.join(POOL_SETTINGS_DIR, 'users.json');
+const USERS_PATH = path.join(NODE_CONFIG_DIR, 'users.json');
 const RECEIVED_USERS_PATH = path.join(RECEIVED_SETTINGS_DIR, 'users.json');
-const RECOVERY_CODES_PATH = path.join(POOL_SETTINGS_DIR, 'recovery_codes.json');
+const RECOVERY_CODES_PATH = path.join(NODE_CONFIG_DIR, 'recovery_codes.json');
 const SHADOW_PATH = '/etc/shadow';
 const MAX_UID = 10000;
 const SAMBA_PASSWORD_PATTERN = /^[0-9a-f]{32}$/i;
@@ -320,11 +320,19 @@ const importReceivedUsers = async (module) => {
 };
 
 let isHolder = null;
+let importing = Promise.resolve();
+
+const queueImport = (module) => {
+	importing = importing.then(() => { return importReceivedUsers(module); }).catch((error) => {
+		log.error('Could not import the received users:', error);
+	});
+	return importing;
+};
 
 const followVirtualIp = async (module) => {
 	const holds = await holdsVirtualIp();
 	if (holds && isHolder === false) {
-		await importReceivedUsers(module);
+		await queueImport(module);
 	}
 
 	isHolder = holds;
@@ -339,6 +347,11 @@ const register = (module) => {
 	});
 	module.eventEmitter.on('host:network:virtualIp:updated', () => {
 		followVirtualIp(module);
+	});
+	module.eventEmitter.on('cluster:state:adopted', async () => {
+		if (await holdsVirtualIp()) {
+			queueImport(module);
+		}
 	});
 	holdsVirtualIp().then((holds) => { isHolder = holds; });
 	updateUsersFile(module);

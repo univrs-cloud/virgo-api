@@ -1,10 +1,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import DataService from '../../database/data_service.js';
-import * as discovery from './discovery.js';
 import * as traefikConfig from '../../utils/traefik_config.js';
-import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { createPeerSync, visiblePeers, externalRecipients } from '../../utils/peer_sync.js';
 import { getShortcutOwner, readReceivedShortcuts } from '../../utils/shortcuts.js';
 import { CONFIG_ASSETS_DIR, REPLICAS_SETTINGS_DIR } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
@@ -53,36 +50,9 @@ const readIcons = async (shortcuts) => {
 	return icons;
 };
 
-const call = (peerId, event, payload) => {
-	return hostModule.getPlugin('peer').call(peerId, event, payload);
-};
-
-const syncLocal = createPeerSync({
-	log,
-	label: 'the cluster shortcuts',
-	event: 'shortcuts:sync',
-	recipients: visiblePeers,
-	buildPayload: async () => { return { shortcuts: await readClusterShortcuts() }; },
-	discover: () => { return discovery.discover(); },
-	call
-});
-
-const syncExternal = createPeerSync({
-	log,
-	label: 'the cluster shortcuts',
-	event: 'shortcuts:sync',
-	recipients: externalRecipients,
-	buildPayload: async () => {
-		const shortcuts = await readClusterShortcuts();
-		return { shortcuts, icons: await readIcons(shortcuts) };
-	},
-	discover: () => { return discovery.discover(); },
-	call
-});
-
-const sync = () => {
-	syncLocal();
-	syncExternal();
+const buildPayload = async ({ isExternal } = {}) => {
+	const shortcuts = await readClusterShortcuts();
+	return (isExternal ? { shortcuts, icons: await readIcons(shortcuts) } : { shortcuts });
 };
 
 const readIncoming = (payload) => {
@@ -155,15 +125,6 @@ const apply = async (peer, incoming) => {
 };
 
 const receive = async (peer, payload) => {
-	if (await holdsVirtualIp()) {
-		return { status: 'failed', message: 'This node holds the virtual IP and keeps its own shortcuts.' };
-	}
-
-	const sender = discovery.discover().find((node) => { return node.id === peer.id; });
-	if (!sender?.holdsVirtualIp) {
-		return { status: 'failed', message: 'Shortcuts are only taken from the node holding the virtual IP.' };
-	}
-
 	try {
 		await apply(peer, readIncoming(payload));
 	} catch (error) {
@@ -211,28 +172,12 @@ const readIcon = async (payload) => {
 
 const register = (module) => {
 	hostModule = module;
-	sync();
-	module.eventEmitter
-		.on('configured:updated', () => {
-			sync();
-		})
-		.on('host:peers:updated', () => {
-			sync();
-		})
-		.on('host:peers:external:updated', () => {
-			sync();
-		})
-		.on('host:network:virtualIp:updated', () => {
-			sync();
-		})
-		.on('host:discovery:updated', () => {
-			sync();
-		});
 };
 
 export default {
 	name: 'shortcuts',
 	register,
+	buildPayload,
 	receive,
 	keep,
 	readIcon

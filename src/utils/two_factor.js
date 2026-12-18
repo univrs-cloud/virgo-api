@@ -5,12 +5,12 @@ import { execa } from 'execa';
 import bcrypt from 'bcryptjs';
 import docker from './docker_client.js';
 import { writeFileAtomic } from './atomic_file.js';
-import { POOL_SETTINGS_DIR } from './pool.js';
+import { NODE_CONFIG_DIR } from './pool.js';
 
 const TWO_FACTOR_GROUP = 'two-factor';
 const AUTHELIA_LABELS = ['com.docker.compose.project=authelia', 'com.docker.compose.service=authelia'];
 const AUTHELIA_USER = '1000:100';
-const RECOVERY_CODES_PATH = path.join(POOL_SETTINGS_DIR, 'recovery_codes.json');
+const RECOVERY_CODES_PATH = path.join(NODE_CONFIG_DIR, 'recovery_codes.json');
 const RECOVERY_CODE_COUNT = 10;
 const RECOVERY_CODE_COST = 10;
 const URI_PREFIX = 'otpauth://';

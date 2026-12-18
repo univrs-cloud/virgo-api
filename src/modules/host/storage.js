@@ -4,7 +4,7 @@ import * as database from '../../database/index.js';
 import * as nodeDatabase from '../../database/node.js';
 import DataService from '../../database/data_service.js';
 import { getTopology, getVdevArguments } from '../../utils/topology.js';
-import { POOL_NAME, POOL_SETTINGS_DIR, SHARES_CONFIG_DIR, APPS_DATASET, APPS_DIR, CONFIG_ASSETS_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET, BACKUP_DISKS_DIR, SHARE_FILES } from '../../utils/pool.js';
+import { POOL_NAME, NODE_CONFIG_DIR, SHARES_CONFIG_DIR, APPS_DATASET, APPS_DIR, CONFIG_ASSETS_DIR, FOLDERS_DATASET, BACKUP_DISKS_DATASET, BACKUP_DISKS_DIR, SHARE_FILES } from '../../utils/pool.js';
 import { OWNER_NAME, OWNER_GROUP } from '../../utils/owner.js';
 import { createLog } from '../../utils/log.js';
 
@@ -256,7 +256,7 @@ const createDockerNetwork = async () => {
 };
 
 const createDirectories = async () => {
-	for (const directory of [SHARES_CONFIG_DIR, POOL_SETTINGS_DIR, `${CONFIG_ASSETS_DIR}/apps`, `${CONFIG_ASSETS_DIR}/shortcuts`]) {
+	for (const directory of [SHARES_CONFIG_DIR, NODE_CONFIG_DIR, `${CONFIG_ASSETS_DIR}/apps`, `${CONFIG_ASSETS_DIR}/shortcuts`]) {
 		await fs.mkdir(directory, { recursive: true });
 	}
 
@@ -273,11 +273,11 @@ const createDirectories = async () => {
 	}
 
 	await execa('chown', [OWNER, '/downloads'], { reject: false });
-	for (const directory of [APPS_DIR, SHARES_CONFIG_DIR, POOL_SETTINGS_DIR]) {
+	for (const directory of [APPS_DIR, SHARES_CONFIG_DIR, NODE_CONFIG_DIR]) {
 		await execa('chown', ['-R', OWNER, directory], { reject: false });
 	}
 
-	await fs.chmod(POOL_SETTINGS_DIR, 0o700);
+	await fs.chmod(NODE_CONFIG_DIR, 0o700);
 };
 
 /** Everything the pool needs before anything can be installed on it. Each part checks its own work

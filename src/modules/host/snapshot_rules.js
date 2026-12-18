@@ -1,9 +1,7 @@
 import { execa } from 'execa';
 import DataService from '../../database/data_service.js';
-import * as discovery from './discovery.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { createPeerSync, visiblePeers } from '../../utils/peer_sync.js';
 import { listReplicas } from '../../utils/datasets.js';
 import { SCOPE_PROPERTY, NODE_SCOPE, REPLICATED_PARENTS } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
@@ -63,22 +61,16 @@ const listReplicatedDatasets = async () => {
 	}).map(([name]) => { return name; });
 };
 
-const sync = createPeerSync({
-	log,
-	label: 'the snapshot rules',
-	event: 'snapshotRules:sync',
-	recipients: visiblePeers,
-	buildPayload: async () => { return { rules: await sanoid.exportRules(), policies: await readPolicies() }; },
-	discover: () => { return discovery.discover(); },
-	call: (peerId, event, payload) => { return hostModule.getPlugin('peer').call(peerId, event, payload); }
-});
-
 const readPolicies = async () => {
 	const datasets = await listReplicatedDatasets();
 	const policies = await sanoid.getPolicies(datasets);
 	return datasets.filter((dataset) => { return policies[dataset]; }).map((dataset) => {
 		return { dataset, mode: policies[dataset].mode, rule: policies[dataset].rule };
 	});
+};
+
+const buildPayload = async () => {
+	return { rules: await sanoid.exportRules(), policies: await readPolicies() };
 };
 
 const applyPolicies = async (policies) => {
@@ -106,15 +98,6 @@ const applyPolicies = async (policies) => {
 };
 
 const receive = async (peer, payload) => {
-	if (await holdsVirtualIp()) {
-		return { status: 'failed', message: 'This node holds the virtual IP and keeps its own snapshot rules.' };
-	}
-
-	const sender = discovery.discover().find((node) => { return node.id === peer.id; });
-	if (!sender?.holdsVirtualIp) {
-		return { status: 'failed', message: 'Snapshot rules are only taken from the node holding the virtual IP.' };
-	}
-
 	try {
 		await sanoid.importRules(payload?.rules);
 		const policies = (Array.isArray(payload?.policies) ? payload.policies : []);
@@ -135,25 +118,13 @@ const register = (module) => {
 		.catch((error) => { log.error('Could not add the snapshot check to every rule:', error); })
 		.finally(() => {
 			loadRules(module);
-			sync();
 		});
 	module.eventEmitter
 		.on('configured:updated', () => {
 			loadRules(module);
-			sync();
 		})
 		.on('shares:updated', () => {
 			loadRules(module);
-			sync();
-		})
-		.on('host:peers:updated', () => {
-			sync();
-		})
-		.on('host:network:virtualIp:updated', () => {
-			sync();
-		})
-		.on('host:discovery:updated', () => {
-			sync();
 		})
 		.on('replication:received', async () => {
 			if (await holdsVirtualIp()) {
@@ -168,6 +139,7 @@ const register = (module) => {
 export default {
 	name: 'snapshot_rules',
 	register,
+	buildPayload,
 	receive,
 	commands: {
 		'host:snapshotRules:create': { job: 'host:snapshotRules:create' },

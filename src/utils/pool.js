@@ -1,6 +1,6 @@
 const POOL_NAME = 'messier';
 const POOL_DIR = `/${POOL_NAME}`;
-const POOL_SETTINGS_DIR = `${POOL_DIR}/.config`;
+const NODE_CONFIG_DIR = `${POOL_DIR}/.config`;
 const SHARES_CONFIG_DIR = `${POOL_DIR}/.shares`;
 const APPS_DATASET = `${POOL_NAME}/apps`;
 const APPS_DIR = `/${APPS_DATASET}`;
@@ -12,9 +12,9 @@ const BACKUP_DISKS_DIR = '/time_capsule';
 const REPLICATED_PARENTS = [APPS_DATASET, FOLDERS_DATASET, BACKUP_DISKS_DATASET];
 const PARENT_DATASETS = [POOL_NAME, ...REPLICATED_PARENTS];
 const SHARE_FILES = ['downloads.conf', 'folders.conf', 'time_capsule.conf'];
-const CONFIG_ASSETS_DIR = `${POOL_SETTINGS_DIR}/assets/img`;
-const RECEIVED_SETTINGS_DIR = `${POOL_SETTINGS_DIR}/received`;
-const REPLICAS_SETTINGS_DIR = `${POOL_SETTINGS_DIR}/replicas`;
+const CONFIG_ASSETS_DIR = `${NODE_CONFIG_DIR}/assets/img`;
+const RECEIVED_SETTINGS_DIR = `${NODE_CONFIG_DIR}/received`;
+const REPLICAS_SETTINGS_DIR = `${NODE_CONFIG_DIR}/replicas`;
 const TRAEFIK_DIR = `${APPS_DIR}/traefik`;
 const IMAGES_PROPERTY = 'univrs:images';
 const SCOPE_PROPERTY = 'univrs:scope';
@@ -23,7 +23,7 @@ const NODE_SCOPE = 'node';
 
 export {
 	POOL_NAME,
-	POOL_SETTINGS_DIR,
+	NODE_CONFIG_DIR,
 	SHARES_CONFIG_DIR,
 	APPS_DATASET,
 	APPS_DIR,

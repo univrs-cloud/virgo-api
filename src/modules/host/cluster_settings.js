@@ -4,10 +4,8 @@ import path from 'path';
 import { execa } from 'execa';
 import ini from 'ini';
 import DataService from '../../database/data_service.js';
-import * as discovery from './discovery.js';
 import * as sanoid from '../../utils/sanoid.js';
 import { holdsVirtualIp } from '../../utils/virtual_ip.js';
-import { createPeerSync, visiblePeers, externalRecipients } from '../../utils/peer_sync.js';
 import { readNodeApps, readMountpoints, datasetOf } from '../../utils/datasets.js';
 import { POOL_NAME, CONFIG_ASSETS_DIR, SHARES_CONFIG_DIR, RECEIVED_SETTINGS_DIR, REPLICAS_SETTINGS_DIR, REPLICATED_PARENTS, SHARE_FILES } from '../../utils/pool.js';
 import { createLog } from '../../utils/log.js';
@@ -42,7 +40,7 @@ const readAssets = async (directory) => {
 		}
 	}
 
-	return assets;
+	return assets.sort((first, second) => { return first.path.localeCompare(second.path); });
 };
 
 const readPolicies = async () => {
@@ -83,16 +81,6 @@ const buildPackage = async () => {
 		assets: await readAssets(CONFIG_ASSETS_DIR)
 	};
 };
-
-const sync = createPeerSync({
-	log,
-	label: 'the apps, share settings and icons',
-	event: 'cluster:settings:sync',
-	recipients: (configuration, visible) => { return [...visiblePeers(configuration, visible), ...externalRecipients(configuration)]; },
-	buildPayload: buildPackage,
-	discover: () => { return discovery.discover(); },
-	call: (peerId, event, payload) => { return hostModule.getPlugin('peer').call(peerId, event, payload); }
-});
 
 const readIncoming = (payload) => {
 	const isObject = (value) => { return (typeof value === 'object' && value !== null); };
@@ -160,15 +148,6 @@ const store = async (peer, directory, payload, afterAssets) => {
 };
 
 const receive = async (peer, payload) => {
-	if (await holdsVirtualIp()) {
-		return { status: 'failed', message: 'This node holds the virtual IP and keeps its own apps and share settings.' };
-	}
-
-	const sender = discovery.discover().find((node) => { return node.id === peer.id; });
-	if (!sender?.holdsVirtualIp) {
-		return { status: 'failed', message: 'Apps and share settings are only taken from the node holding the virtual IP.' };
-	}
-
 	return store(peer, RECEIVED_SETTINGS_DIR, payload, applyReceived);
 };
 
@@ -302,13 +281,27 @@ const applyReceived = async () => {
 	hostModule.eventEmitter.emit('shares:updated');
 };
 
+const queueReceived = (task) => {
+	const queued = (assetQueues.get(RECEIVED_SETTINGS_DIR) ?? Promise.resolve()).then(task).catch((error) => {
+		log.warn('Could not apply the received apps, share settings and icons:', error);
+	});
+	assetQueues.set(RECEIVED_SETTINGS_DIR, queued);
+	return queued;
+};
+
+const clearReceived = async () => {
+	await fs.rm(path.join(RECEIVED_SETTINGS_DIR, SETTINGS_FILE), { force: true });
+	await fs.rm(path.join(RECEIVED_SETTINGS_DIR, SHARES_FOLDER), { recursive: true, force: true });
+};
+
 const followVirtualIp = async () => {
 	const holds = await holdsVirtualIp();
 	if (holds && isHolder === false) {
 		log.info('This node took over the virtual IP; applying the apps, share settings and icons it received.');
-		await applyReceived();
-		await fs.rm(path.join(RECEIVED_SETTINGS_DIR, SETTINGS_FILE), { force: true });
-		await fs.rm(path.join(RECEIVED_SETTINGS_DIR, SHARES_FOLDER), { recursive: true, force: true });
+		await queueReceived(async () => {
+			await applyReceived();
+			await clearReceived();
+		});
 		hostModule.eventEmitter.emit('cluster:settings:applied');
 	}
 
@@ -318,26 +311,14 @@ const followVirtualIp = async () => {
 const register = (module) => {
 	hostModule = module;
 	holdsVirtualIp().then((holds) => { isHolder = holds; });
-	sync();
 	module.eventEmitter
-		.on('configured:updated', () => {
-			sync();
+		.on('host:network:virtualIp:updated', () => {
+			followVirtualIp();
 		})
-		.on('shares:updated', () => {
-			sync();
-		})
-		.on('host:peers:updated', () => {
-			sync();
-		})
-		.on('host:peers:external:updated', () => {
-			sync();
-		})
-		.on('host:network:virtualIp:updated', async () => {
-			await followVirtualIp();
-			sync();
-		})
-		.on('host:discovery:updated', () => {
-			sync();
+		.on('cluster:state:adopted', async () => {
+			if (await holdsVirtualIp()) {
+				queueReceived(clearReceived);
+			}
 		})
 		.on('replication:received', async () => {
 			await applyAllPruning();
@@ -352,6 +333,7 @@ const register = (module) => {
 export default {
 	name: 'cluster_settings',
 	register,
+	buildPayload: buildPackage,
 	receive,
 	keep,
 	readAsset
