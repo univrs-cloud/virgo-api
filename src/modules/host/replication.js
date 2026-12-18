@@ -19,7 +19,9 @@ const RETRY_AFTER_FAILURE_MS = 10 * 60000;
 const RETRY_AFTER_INTERRUPTION_MS = 3 * 60000;
 const SILENCE_LIMIT_MS = 10 * 60000;
 const QUEUED_REPORT_MS = 5 * 60000;
-const MAX_PARALLEL_TRANSFERS = 2;
+const MAX_PARALLEL_SMALL_TRANSFERS = 5;
+const MAX_PARALLEL_BIG_TRANSFERS = 1;
+const SMALL_TRANSFER_BYTES = 100 * 1024 ** 2;
 const BEHIND_AFTER_MS = 24 * 3600000;
 const PROGRESS_REPORT_MS = 5000;
 const SWITCH_OVER_POLL_MS = 2000;
@@ -34,8 +36,8 @@ let isFullCheckPending = false;
 const pendingCheckKeys = new Set();
 const urgentKeys = new Set();
 let receivedQueue = Promise.resolve();
-let activeTransfers = 0;
-const waitingTransfers = [];
+const smallTransfers = { limit: MAX_PARALLEL_SMALL_TRANSFERS, active: 0, waiting: [] };
+const bigTransfers = { limit: MAX_PARALLEL_BIG_TRANSFERS, active: 0, waiting: [] };
 const transfers = new Map();
 const pulling = new Map();
 const newestSnapshots = new Map();
@@ -276,14 +278,20 @@ const forgetRemovedNodes = async () => {
 	await publishReceived();
 };
 
-const request = async (target, node) => {
+const estimateSize = async (dataset, fromSnapshot, toSnapshot) => {
+	const { exitCode, stdout } = await execa('zfs', ['send', '-nP', ...(fromSnapshot ? ['-I', `@${fromSnapshot}`] : []), `${dataset}@${toSnapshot}`], { reject: false });
+	const match = (exitCode === 0 ? stdout.match(/^size\t(\d+)$/m) : null);
+	return (match ? Number(match[1]) : null);
+};
+
+const request = async (target, node, size = null) => {
 	const key = keyOf(target.dataset, target.nodeId);
 	const now = Date.now();
 	const previous = transfers.get(key);
 	transfers.set(key, { state: 'running', sent: 0, total: 0, lastAttemptAt: now, updatedAt: now });
 	await publish();
 	try {
-		const { isQueued } = await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset, isUrgent: urgentKeys.has(key) });
+		const { isQueued } = await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset, isUrgent: urgentKeys.has(key), size });
 		log.info(`Asked ${node.name || node.address} to replicate ${target.dataset}.`);
 		if (isQueued) {
 			transfers.set(key, { state: 'queued', lastAttemptAt: now, updatedAt: Date.now() });
@@ -370,7 +378,7 @@ const check = async (targetKey = null) => {
 					continue;
 				}
 
-				await request(target, node);
+				await request(target, node, await estimateSize(target.dataset, record?.lastSnapshot, newest.name));
 			}
 			await publish();
 		}
@@ -560,32 +568,33 @@ const transfer = async (peer, isExternal, dataset, running) => {
 };
 
 const waitForSlot = (running, isUrgent) => {
-	if (activeTransfers < MAX_PARALLEL_TRANSFERS) {
-		activeTransfers += 1;
+	const { lane } = running;
+	if (lane.active < lane.limit) {
+		lane.active += 1;
 		return Promise.resolve(true);
 	}
 
 	return new Promise((resolve) => {
 		running.start = resolve;
 		if (isUrgent) {
-			waitingTransfers.unshift(running);
+			lane.waiting.unshift(running);
 		} else {
-			waitingTransfers.push(running);
+			lane.waiting.push(running);
 		}
 	});
 };
 
-const releaseSlot = () => {
-	const next = waitingTransfers.shift();
+const releaseSlot = (lane) => {
+	const next = lane.waiting.shift();
 	if (next) {
 		next.start(true);
 	} else {
-		activeTransfers -= 1;
+		lane.active -= 1;
 	}
 };
 
 const reportQueued = () => {
-	waitingTransfers.forEach((running) => {
+	[...smallTransfers.waiting, ...bigTransfers.waiting].forEach((running) => {
 		report(running.peer, running.dataset, { state: 'queued' });
 	});
 };
@@ -614,15 +623,16 @@ const pull = async (peer, isExternal, payload) => {
 	const key = keyOf(dataset, peer.id);
 	const existing = pulling.get(key);
 	if (existing) {
-		if (payload.isUrgent && waitingTransfers.includes(existing)) {
-			waitingTransfers.splice(waitingTransfers.indexOf(existing), 1);
-			waitingTransfers.unshift(existing);
+		if (payload.isUrgent && existing.lane.waiting.includes(existing)) {
+			existing.lane.waiting.splice(existing.lane.waiting.indexOf(existing), 1);
+			existing.lane.waiting.unshift(existing);
 		}
 
-		return { status: 'ok', isQueued: waitingTransfers.includes(existing) };
+		return { status: 'ok', isQueued: existing.lane.waiting.includes(existing) };
 	}
 
-	const running = { peer, dataset, isExternal, subprocess: null, promise: null, start: null };
+	const lane = (Number.isFinite(payload.size) && payload.size < SMALL_TRANSFER_BYTES ? smallTransfers : bigTransfers);
+	const running = { peer, dataset, isExternal, lane, subprocess: null, promise: null, start: null };
 	pulling.set(key, running);
 	running.promise = waitForSlot(running, Boolean(payload.isUrgent)).then(async (isStarted) => {
 		if (!isStarted) {
@@ -632,10 +642,10 @@ const pull = async (peer, isExternal, payload) => {
 		try {
 			await transfer(peer, isExternal, dataset, running);
 		} finally {
-			releaseSlot();
+			releaseSlot(lane);
 		}
 	}).finally(() => { pulling.delete(key); });
-	return { status: 'ok', isQueued: waitingTransfers.includes(running) };
+	return { status: 'ok', isQueued: lane.waiting.includes(running) };
 };
 
 const held = async (peer, isExternal, payload) => {
@@ -655,8 +665,8 @@ const held = async (peer, isExternal, payload) => {
 
 const stopClusterTransfers = async () => {
 	const running = [...pulling.values()].filter((entry) => { return !entry.isExternal; });
-	for (const entry of running.filter((item) => { return waitingTransfers.includes(item); })) {
-		waitingTransfers.splice(waitingTransfers.indexOf(entry), 1);
+	for (const entry of running.filter((item) => { return item.lane.waiting.includes(item); })) {
+		entry.lane.waiting.splice(entry.lane.waiting.indexOf(entry), 1);
 		entry.start(false);
 	}
 
@@ -733,7 +743,8 @@ const replicateNow = async (dataset, nodeId, timeoutMs) => {
 	try {
 		const state = transfers.get(key)?.state;
 		if (state === 'queued') {
-			await request(target, node);
+			const record = (await readRecords()).find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
+			await request(target, node, await estimateSize(dataset, record?.lastSnapshot, newest.name));
 		} else if (state !== 'running') {
 			transfers.delete(key);
 		}
@@ -753,7 +764,7 @@ const replicateNow = async (dataset, nodeId, timeoutMs) => {
 
 			if (!['running', 'queued'].includes(transfer?.state)) {
 				transfers.delete(key);
-				await request(target, node);
+				await request(target, node, await estimateSize(dataset, record?.lastSnapshot, newest.name));
 			}
 
 			await sleep(SWITCH_OVER_POLL_MS);

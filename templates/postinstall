@@ -25,6 +25,18 @@ install_replication_shell() {
 	install -v -m 755 "$app_dir/systemd/virgo-replication-shell" /usr/local/bin/virgo-replication-shell
 }
 
+configure_ssh_max_startups() {
+	local config_file="/etc/ssh/sshd_config.d/10-virgo.conf"
+	local setting="MaxStartups 30:30:100"
+	if [ -f "$config_file" ] && grep -Fxq "$setting" "$config_file"; then
+		return
+	fi
+
+	echo "$setting" >> "$config_file"
+	systemctl try-reload-or-restart ssh.service
+	echo "Wrote $config_file."
+}
+
 install_virtual_ip_unit() {
 	install -v -m 755 "$app_dir/systemd/virgo-virtual-ip-guard" /usr/local/bin/virgo-virtual-ip-guard
 	install -v -m 644 "$app_dir/systemd/virgo-virtual-ip.service" /lib/systemd/system/virgo-virtual-ip.service
@@ -176,6 +188,7 @@ link_package_bins
 configure_services
 install_snapshot_schedule
 install_replication_shell
+configure_ssh_max_startups
 
 if ! ischroot; then
 	generate_certificate
