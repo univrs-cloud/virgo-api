@@ -616,7 +616,10 @@ const register = (module) => {
 	hostModule = module;
 	holdsVirtualIp().then((holds) => { isHolder = holds; });
 	forgetRemovedNodes().then(check);
-	setInterval(check, CHECK_INTERVAL_MS);
+	module.addJobSchedule(
+		'host:replications:check',
+		{ pattern: '0 * * * * *' }
+	);
 	module.eventEmitter
 		.on('host:peers:updated', () => {
 			forgetRemovedNodes();
@@ -643,6 +646,10 @@ export default {
 		'host:replications:toggle': { job: 'host:replications:toggle' }
 	},
 	jobs: {
-		'host:replications:toggle': toggleReplication
+		'host:replications:toggle': toggleReplication,
+		'host:replications:check': async () => {
+			await check();
+			return ``;
+		}
 	}
 };
