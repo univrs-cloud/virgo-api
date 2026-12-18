@@ -15,7 +15,7 @@ import * as sessions from '../utils/sessions.js';
 import * as nlp from '../utils/nlp.js';
 import * as proxyCredential from '../utils/proxy_credential.js';
 import { isPrivateAddress, isLoopbackAddress } from '../utils/private_address.js';
-import { getQueueName, getScheduledQueueName, getParallelQueueName, getParallelConcurrency } from '../queues.js';
+import { getQueueName, getScheduledQueueName, getParallelQueueName, getParallelConcurrency, getSnapshotsQueueName, hasSnapshotsQueue } from '../queues.js';
 import { createLog } from '../utils/log.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -76,6 +76,8 @@ class BaseModule {
 	#scheduledWorker;
 	#parallelQueue;
 	#parallelWorker;
+	#snapshotsQueue;
+	#snapshotsWorker;
 	#plugins = [];
 	#stateDeclarations = new Map();
 	#pollers = [];
@@ -255,9 +257,10 @@ class BaseModule {
 		}
 	}
 
-	async addJobSchedule(name, pattern) {
+	async addJobSchedule(name, pattern, { snapshots = false } = {}) {
 		try {
-			await this.#scheduledQueue.upsertJobScheduler(
+			const queue = (snapshots && this.#snapshotsQueue ? this.#snapshotsQueue : this.#scheduledQueue);
+			await queue.upsertJobScheduler(
 				name,
 				pattern,
 				{
@@ -604,6 +607,22 @@ class BaseModule {
 				{ connection, concurrency: parallelConcurrency }
 			);
 			this.#wireWorkerEvents(this.#parallelWorker);
+		}
+
+		if (hasSnapshotsQueue(this.#name)) {
+			const snapshotsName = getSnapshotsQueueName(this.#name);
+			this.#snapshotsQueue = new Queue(snapshotsName, {
+				connection,
+				defaultJobOptions: defaultOpts
+			});
+			this.#snapshotsWorker = new Worker(
+				snapshotsName,
+				async (job) => {
+					return await this.#processJob(job);
+				},
+				{ connection }
+			);
+			this.#wireWorkerEvents(this.#snapshotsWorker);
 		}
 	}
 

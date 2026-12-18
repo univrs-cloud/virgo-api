@@ -431,6 +431,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			'--no-privilege-elevation',
 			`--sshconfig=${SSH_CONFIG_PATH}`,
 			'--pv-options=-n -b',
+			'--sendoptions=p',
 			`--recvoptions=${[...(isExternal ? ['u', 'o canmount=noauto'] : []), `o ${REPLICA_PROPERTY}=${peer.id}`].join(' ')}`,
 			`${peer.id}:${dataset}`,
 			local
@@ -618,7 +619,8 @@ const register = (module) => {
 	forgetRemovedNodes().then(check);
 	module.addJobSchedule(
 		'host:replications:check',
-		{ pattern: '0 * * * * *' }
+		{ pattern: '0 */15 * * * *' },
+		{ snapshots: true }
 	);
 	module.eventEmitter
 		.on('host:peers:updated', () => {

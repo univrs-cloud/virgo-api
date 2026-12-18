@@ -38,8 +38,11 @@ const updateSnapshots = async (job, module) => {
 };
 
 const register = (module) => {
-	sanoid.setValues(module.appsDataset, { post_snapshot_script: 'virgo apps snapshots record-digests', script_timeout: '30' })
-		.catch((error) => { log.error(`Could not set the ${module.appsDataset} snapshot script: ${error.message}`); });
+	const hook = { post_snapshot_script: 'virgo snapshots taken', script_timeout: '30' };
+	sanoid.addSection('template_default', hook)
+		.then(() => { return sanoid.setValues('template_default', hook); })
+		.then(() => { return sanoid.removeValues(module.appsDataset, Object.keys(hook)); })
+		.catch((error) => { log.error(`Could not set the snapshot script: ${error.message}`); });
 };
 
 export default {

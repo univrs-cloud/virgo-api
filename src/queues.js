@@ -25,10 +25,17 @@ const getParallelQueueName = (moduleName) => `${moduleName}-parallel-jobs`;
 
 const getParallelConcurrency = (moduleName) => PARALLEL_CONCURRENCY[moduleName] ?? 0;
 
+const SNAPSHOTS_QUEUE_MODULES = ['host'];
+
+const getSnapshotsQueueName = (moduleName) => `${moduleName}-snapshots-jobs`;
+
+const hasSnapshotsQueue = (moduleName) => SNAPSHOTS_QUEUE_MODULES.includes(moduleName);
+
 const QUEUE_NAMES = MODULES.flatMap((module) => [
 	getQueueName(module),
 	getScheduledQueueName(module),
-	...(getParallelConcurrency(module) > 0 ? [getParallelQueueName(module)] : [])
+	...(getParallelConcurrency(module) > 0 ? [getParallelQueueName(module)] : []),
+	...(hasSnapshotsQueue(module) ? [getSnapshotsQueueName(module)] : [])
 ]);
 
 let hasCleanedUp = false;
@@ -66,5 +73,7 @@ export {
 	getScheduledQueueName,
 	getParallelQueueName,
 	getParallelConcurrency,
+	getSnapshotsQueueName,
+	hasSnapshotsQueue,
 	cleanupQueues
 };

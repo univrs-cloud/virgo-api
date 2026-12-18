@@ -5,6 +5,7 @@ import pkg from '../package.json' with { type: 'json' };
 import registerNetwork from './network.js';
 import registerApps from './apps.js';
 import registerIndexer from './indexer.js';
+import registerSnapshots from './snapshots.js';
 
 const program = new Command();
 
@@ -16,5 +17,6 @@ program
 registerNetwork(program);
 registerApps(program);
 registerIndexer(program);
+registerSnapshots(program);
 
 program.parse();

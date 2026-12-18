@@ -6,7 +6,7 @@ const EXCLUDED_FROM_MONITORING = ['job-jobs', 'weather-jobs', 'runtime-jobs'];
 
 class JobModule extends BaseModule {
 	#queues = QUEUE_NAMES.filter((name) => {
-		if (name.endsWith('-scheduled-jobs')) {
+		if (name.endsWith('-scheduled-jobs') || name.endsWith('-snapshots-jobs')) {
 			return false;
 		}
 		

@@ -655,6 +655,21 @@ const setValues = (dataset, values) => {
 	});
 };
 
+const removeValues = (dataset, keys) => {
+	return serialize(async () => {
+		const sections = await read();
+		const section = findSection(sections, dataset);
+		if (!section) {
+			return;
+		}
+
+		const next = sections.map((current) => {
+			return (current === section ? { name: current.name, values: Object.fromEntries(Object.entries(current.values).filter(([key]) => { return !keys.includes(key); })) } : current);
+		});
+		await writeIfChanged(sections, next);
+	});
+};
+
 const addSection = (dataset, values) => {
 	return serialize(async () => {
 		const sections = await read();
@@ -679,4 +694,4 @@ const removeSection = (dataset) => {
 	});
 };
 
-export { MODES, RETENTION_KEYS, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setReplica, setPruning, setValues, addSection, removeSection };
+export { MODES, RETENTION_KEYS, getPolicies, getRules, saveRule, deleteRule, ensureScheduleScripts, exportRules, importRules, setMode, setRule, setReplica, setPruning, setValues, removeValues, addSection, removeSection };
