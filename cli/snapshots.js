@@ -57,7 +57,7 @@ const queueReplicationCheck = async (datasets) => {
 	};
 	const queue = new Queue(getSnapshotsQueueName('host'), { connection });
 	try {
-		await queue.add('host:replications:check', {}, { jobId: randomUUID(), removeOnComplete: true, removeOnFail: true });
+		await queue.add('host:replications:check', {}, { jobId: randomUUID(), removeOnComplete: 1, removeOnFail: 1 });
 	} catch (error) {
 		console.error('Could not start replicating the new snapshots:', error.message || error);
 		process.exitCode = 1;
