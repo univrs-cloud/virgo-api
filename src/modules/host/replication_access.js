@@ -26,7 +26,8 @@ const SSH_TIMEOUT_SECONDS = 10;
 
 let hostModule = null;
 let syncing = false;
-let syncAgain = false;
+let pending = null;
+let syncedLayout = null;
 let lock = Promise.resolve();
 
 const exclusive = (task) => {
@@ -234,16 +235,27 @@ const isExchanged = async (peerId, own) => {
 	return (await readIdentities()).find((entry) => { return entry.id === peerId; })?.sentKeys === fingerprint(own);
 };
 
-const sync = async () => {
+const readLayout = async () => {
+	return JSON.stringify((await readPeers()).map(({ id, address, role }) => { return { id, address, role }; }));
+};
+
+const sync = async ({ isForced = true } = {}) => {
+	pending = (isForced || pending === 'force' ? 'force' : 'check');
 	if (syncing) {
-		syncAgain = true;
 		return;
 	}
 
 	syncing = true;
 	try {
-		do {
-			syncAgain = false;
+		while (pending) {
+			const isForcedRound = (pending === 'force');
+			pending = null;
+			const layout = await readLayout();
+			if (!isForcedRound && layout === syncedLayout) {
+				continue;
+			}
+
+			syncedLayout = layout;
 			const own = await exclusive(ensureLocal);
 			const peers = [];
 			for (const peer of (own ? await readReachablePeers() : [])) {
@@ -269,7 +281,7 @@ const sync = async () => {
 			}
 
 			await exclusive(writeAccess);
-		} while (syncAgain);
+		}
 	} catch (error) {
 		log.warn('Could not prepare replication:', error);
 	} finally {
@@ -318,10 +330,10 @@ const register = (module) => {
 	hostModule = module;
 	sync();
 	module.eventEmitter.on('host:peers:updated', () => {
-		sync();
+		sync({ isForced: false });
 	});
 	module.eventEmitter.on('host:peers:external:updated', () => {
-		sync();
+		sync({ isForced: false });
 	});
 	module.eventEmitter.on('host:storage:prepared', () => {
 		sync();
