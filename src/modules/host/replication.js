@@ -13,9 +13,13 @@ const NAME_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const SIZE_PATTERN = /\(~ ([0-9.]+) (KB|MB|GB)(?: remaining)?\)/;
 const SIZE_UNITS = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
 const CHECK_INTERVAL_MS = 60000;
+const CHECK_SCHEDULE_MINUTES = 15;
+const CHECK_SCHEDULE_MS = CHECK_SCHEDULE_MINUTES * 60000;
 const RETRY_AFTER_FAILURE_MS = 10 * 60000;
 const RETRY_AFTER_INTERRUPTION_MS = 3 * 60000;
 const SILENCE_LIMIT_MS = 10 * 60000;
+const QUEUED_REPORT_MS = 5 * 60000;
+const MAX_PARALLEL_TRANSFERS = 2;
 const BEHIND_AFTER_MS = 24 * 3600000;
 const PROGRESS_REPORT_MS = 5000;
 const SWITCH_OVER_POLL_MS = 2000;
@@ -26,8 +30,12 @@ let hostModule = null;
 let isHolder = null;
 let isPromoting = false;
 let checking = false;
-let checkAgain = false;
+let isFullCheckPending = false;
+const pendingCheckKeys = new Set();
+const urgentKeys = new Set();
 let receivedQueue = Promise.resolve();
+let activeTransfers = 0;
+const waitingTransfers = [];
 const transfers = new Map();
 const pulling = new Map();
 const newestSnapshots = new Map();
@@ -93,6 +101,29 @@ const readSnapshots = async (dataset) => {
 	}).sort((a, b) => { return a.transactionGroup - b.transactionGroup; });
 };
 
+const readNewestSnapshots = async (datasets) => {
+	const parents = [...new Set(datasets.map((dataset) => { return dataset.slice(0, dataset.lastIndexOf('/')); }))];
+	const newestSnapshotsOfDatasets = new Map();
+	if (!parents.length) {
+		return newestSnapshotsOfDatasets;
+	}
+
+	const { exitCode, stdout: zfsList, stderr } = await execa('zfs', ['list', '-t', 'snapshot', '-j', '--json-int', '-o', 'name,creation,createtxg', '-d', '2', ...parents], { reject: false });
+	if (exitCode !== 0) {
+		log.warn(`Could not read the snapshots to replicate: ${stderr}`);
+		return null;
+	}
+
+	Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).forEach((snapshot) => {
+		const dataset = snapshot.name.slice(0, snapshot.name.indexOf('@'));
+		const entry = { name: snapshot.name.slice(snapshot.name.indexOf('@') + 1), createdAt: snapshot.properties?.creation?.value * 1000, transactionGroup: snapshot.properties?.createtxg?.value };
+		if (datasets.includes(dataset) && (newestSnapshotsOfDatasets.get(dataset)?.transactionGroup ?? -1) < entry.transactionGroup) {
+			newestSnapshotsOfDatasets.set(dataset, entry);
+		}
+	});
+	return newestSnapshotsOfDatasets;
+};
+
 const readProperty = async (dataset, property) => {
 	const { exitCode, stdout: zfsGet } = await execa('zfs', ['get', '-j', property, dataset], { reject: false });
 	return (exitCode === 0 ? JSON.parse(zfsGet || '{}')?.datasets?.[dataset]?.properties?.[property]?.value ?? null : null);
@@ -117,7 +148,7 @@ const publish = async () => {
 			total: (transfer?.total ?? null),
 			error: (transfer?.error ?? null),
 			lastAttemptAt: (transfer?.lastAttemptAt ?? null),
-			nextAttemptAt: (transfer?.nextAttemptAt ?? null),
+			nextAttemptAt: (transfer?.nextAttemptAt ? Math.ceil(transfer.nextAttemptAt / CHECK_SCHEDULE_MS) * CHECK_SCHEDULE_MS : null),
 			lastSucceededAt: (record?.lastSucceededAt ?? null),
 			oldestSnapshotAt: (record?.oldestSnapshotAt ?? null),
 			isBehind: Boolean(record?.lastSucceededAt && newestSnapshots.get(pair.dataset)?.createdAt - record.lastSucceededAt > BEHIND_AFTER_MS)
@@ -252,8 +283,12 @@ const request = async (target, node) => {
 	transfers.set(key, { state: 'running', sent: 0, total: 0, lastAttemptAt: now, updatedAt: now });
 	await publish();
 	try {
-		await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset });
+		const { isQueued } = await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset, isUrgent: urgentKeys.has(key) });
 		log.info(`Asked ${node.name || node.address} to replicate ${target.dataset}.`);
+		if (isQueued) {
+			transfers.set(key, { state: 'queued', lastAttemptAt: now, updatedAt: Date.now() });
+			await publish();
+		}
 	} catch (error) {
 		if (!previous?.requestFailed) {
 			const destination = (error.address ? `${node.name || node.address} at ${error.address}` : (node.name || node.address));
@@ -265,21 +300,33 @@ const request = async (target, node) => {
 	}
 };
 
-const check = async () => {
+const check = async (targetKey = null) => {
+	if (targetKey) {
+		pendingCheckKeys.add(targetKey);
+	} else {
+		isFullCheckPending = true;
+	}
+
 	if (checking) {
-		checkAgain = true;
 		return;
 	}
 
 	checking = true;
 	try {
-		do {
-			checkAgain = false;
-			const targets = await readTargets();
+		while (isFullCheckPending || pendingCheckKeys.size) {
+			const checkKeys = (isFullCheckPending ? null : [...pendingCheckKeys]);
+			isFullCheckPending = false;
+			pendingCheckKeys.clear();
+			const targets = (await readTargets()).filter((target) => { return !checkKeys || checkKeys.includes(keyOf(target.dataset, target.nodeId)); });
 			const records = await readRecords();
 			const nodes = await readNodes();
 			const datasets = [...new Set(targets.map((target) => { return target.dataset; }))];
 			const policies = await sanoidUtils.getPolicies(datasets);
+			const newestSnapshotsOfDatasets = await readNewestSnapshots(datasets);
+			if (!newestSnapshotsOfDatasets) {
+				continue;
+			}
+
 			const now = Date.now();
 			for (const target of targets) {
 				const key = keyOf(target.dataset, target.nodeId);
@@ -289,7 +336,7 @@ const check = async () => {
 					continue;
 				}
 
-				if (transfer?.state === 'running') {
+				if (['running', 'queued'].includes(transfer?.state)) {
 					if (now - transfer.updatedAt > SILENCE_LIMIT_MS) {
 						transfers.set(key, { state: 'failed', error: `${node.name || node.address} stopped answering.`, lastAttemptAt: transfer.lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
 					}
@@ -301,7 +348,7 @@ const check = async () => {
 					continue;
 				}
 
-				const newest = (await readSnapshots(target.dataset)).at(-1);
+				const newest = newestSnapshotsOfDatasets.get(target.dataset);
 				newestSnapshots.set(target.dataset, newest);
 				const record = records.find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
 				if (!newest) {
@@ -326,7 +373,7 @@ const check = async () => {
 				await request(target, node);
 			}
 			await publish();
-		} while (checkAgain);
+		}
 	} catch (error) {
 		log.warn('Could not check replication:', error);
 	} finally {
@@ -390,6 +437,8 @@ const receiveStatus = async (peer, payload) => {
 	const lastAttemptAt = (transfers.get(key)?.lastAttemptAt ?? now);
 	if (state === 'running') {
 		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), lastAttemptAt, updatedAt: now });
+	} else if (state === 'queued') {
+		transfers.set(key, { state, lastAttemptAt, updatedAt: now });
 	} else if (state === 'succeeded') {
 		await saveRecord({ dataset, nodeId: peer.id, lastSucceededAt: now, lastSnapshot: payload.lastSnapshot, oldestSnapshotAt: (Number(payload.oldestSnapshotAt) || null) });
 		transfers.set(key, { state, updatedAt: now });
@@ -404,7 +453,7 @@ const receiveStatus = async (peer, payload) => {
 
 	await publish();
 	if (state === 'succeeded') {
-		check();
+		check(key);
 	}
 
 	return { status: 'ok' };
@@ -510,6 +559,37 @@ const transfer = async (peer, isExternal, dataset, running) => {
 	}
 };
 
+const waitForSlot = (running, isUrgent) => {
+	if (activeTransfers < MAX_PARALLEL_TRANSFERS) {
+		activeTransfers += 1;
+		return Promise.resolve(true);
+	}
+
+	return new Promise((resolve) => {
+		running.start = resolve;
+		if (isUrgent) {
+			waitingTransfers.unshift(running);
+		} else {
+			waitingTransfers.push(running);
+		}
+	});
+};
+
+const releaseSlot = () => {
+	const next = waitingTransfers.shift();
+	if (next) {
+		next.start(true);
+	} else {
+		activeTransfers -= 1;
+	}
+};
+
+const reportQueued = () => {
+	waitingTransfers.forEach((running) => {
+		report(running.peer, running.dataset, { state: 'queued' });
+	});
+};
+
 const pull = async (peer, isExternal, payload) => {
 	const dataset = payload?.dataset;
 	if (!isReplicableDataset(dataset)) {
@@ -532,13 +612,30 @@ const pull = async (peer, isExternal, payload) => {
 	}
 
 	const key = keyOf(dataset, peer.id);
-	if (!pulling.has(key)) {
-		const running = { isExternal, subprocess: null, promise: null };
-		pulling.set(key, running);
-		running.promise = transfer(peer, isExternal, dataset, running).finally(() => { pulling.delete(key); });
+	const existing = pulling.get(key);
+	if (existing) {
+		if (payload.isUrgent && waitingTransfers.includes(existing)) {
+			waitingTransfers.splice(waitingTransfers.indexOf(existing), 1);
+			waitingTransfers.unshift(existing);
+		}
+
+		return { status: 'ok', isQueued: waitingTransfers.includes(existing) };
 	}
 
-	return { status: 'ok' };
+	const running = { peer, dataset, isExternal, subprocess: null, promise: null, start: null };
+	pulling.set(key, running);
+	running.promise = waitForSlot(running, Boolean(payload.isUrgent)).then(async (isStarted) => {
+		if (!isStarted) {
+			return;
+		}
+
+		try {
+			await transfer(peer, isExternal, dataset, running);
+		} finally {
+			releaseSlot();
+		}
+	}).finally(() => { pulling.delete(key); });
+	return { status: 'ok', isQueued: waitingTransfers.includes(running) };
 };
 
 const held = async (peer, isExternal, payload) => {
@@ -558,6 +655,11 @@ const held = async (peer, isExternal, payload) => {
 
 const stopClusterTransfers = async () => {
 	const running = [...pulling.values()].filter((entry) => { return !entry.isExternal; });
+	for (const entry of running.filter((item) => { return waitingTransfers.includes(item); })) {
+		waitingTransfers.splice(waitingTransfers.indexOf(entry), 1);
+		entry.start(false);
+	}
+
 	for (const entry of running.filter((item) => { return item.subprocess?.pid; })) {
 		try {
 			process.kill(-entry.subprocess.pid, 'SIGTERM');
@@ -627,32 +729,40 @@ const replicateNow = async (dataset, nodeId, timeoutMs) => {
 		throw new Error(`${dataset} is not replicated to ${node?.name || node?.address || nodeId}.`);
 	}
 
-	if (transfers.get(key)?.state !== 'running') {
-		transfers.delete(key);
-	}
-
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		const record = (await readRecords()).find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
-		const received = (await readSnapshots(dataset)).find((snapshot) => { return snapshot.name === record?.lastSnapshot; });
-		if (received && received.transactionGroup >= newest.transactionGroup) {
-			return;
-		}
-
-		const transfer = transfers.get(key);
-		if (transfer?.state === 'failed') {
-			throw new Error(transfer.error || `${dataset} could not be replicated.`);
-		}
-
-		if (transfer?.state !== 'running') {
-			transfers.delete(key);
+	urgentKeys.add(key);
+	try {
+		const state = transfers.get(key)?.state;
+		if (state === 'queued') {
 			await request(target, node);
+		} else if (state !== 'running') {
+			transfers.delete(key);
 		}
 
-		await sleep(SWITCH_OVER_POLL_MS);
-	}
+		const deadline = Date.now() + timeoutMs;
+		while (Date.now() < deadline) {
+			const record = (await readRecords()).find((entry) => { return keyOf(entry.dataset, entry.nodeId) === key; });
+			const received = (await readSnapshots(dataset)).find((snapshot) => { return snapshot.name === record?.lastSnapshot; });
+			if (received && received.transactionGroup >= newest.transactionGroup) {
+				return;
+			}
 
-	throw new Error(`${dataset} did not finish replicating in time.`);
+			const transfer = transfers.get(key);
+			if (transfer?.state === 'failed') {
+				throw new Error(transfer.error || `${dataset} could not be replicated.`);
+			}
+
+			if (!['running', 'queued'].includes(transfer?.state)) {
+				transfers.delete(key);
+				await request(target, node);
+			}
+
+			await sleep(SWITCH_OVER_POLL_MS);
+		}
+
+		throw new Error(`${dataset} did not finish replicating in time.`);
+	} finally {
+		urgentKeys.delete(key);
+	}
 };
 
 const register = (module) => {
@@ -661,7 +771,7 @@ const register = (module) => {
 	forgetRemovedNodes().then(check);
 	module.addJobSchedule(
 		'host:replications:check',
-		{ pattern: '0 */15 * * * *' },
+		{ pattern: `0 */${CHECK_SCHEDULE_MINUTES} * * * *` },
 		{ snapshots: true }
 	);
 	module.eventEmitter
@@ -685,7 +795,8 @@ export default {
 	receiveSummary,
 	replicateNow,
 	pollers: [
-		{ run: publishReceived, interval: CHECK_INTERVAL_MS, audience: 'admin' }
+		{ run: publishReceived, interval: CHECK_INTERVAL_MS, audience: 'admin' },
+		{ run: reportQueued, interval: QUEUED_REPORT_MS, keepAlive: true }
 	],
 	commands: {
 		'host:replications:toggle': { job: 'host:replications:toggle' }
