@@ -481,10 +481,10 @@ const releaseExternals = async (forgotten) => {
 };
 
 /** Adopting one node does not preclude adopting another, so this appends rather than replaces. */
-const savePeer = async ({ id, name, address, key }, receivedClock) => {
+const savePeer = async ({ id, name, address, key, pairedLast }, receivedClock) => {
 	const pairedClock = await advanceClock(receivedClock);
 	const peers = await readConfiguration();
-	const peer = { id, name, address, key, pairedAt: new Date().toISOString(), pairedClock };
+	const peer = { id, name, address, key, pairedAt: new Date().toISOString(), pairedClock, pairedLast };
 	await DataService.setConfiguration('peers', [...peers.filter((entry) => { return entry.id !== id; }), peer]);
 	log.info(`Saved adopted node ${name || address} (${id}) at ${address}.`);
 	await clearRemoval(id);
@@ -765,7 +765,7 @@ const attachNamespace = () => {
 				}
 
 				const key = (offered ? request.key : pairingKey(request.id));
-				await savePeer({ id: request.id, name: request.name, address: advertised.address, key }, request.clock);
+				await savePeer({ id: request.id, name: request.name, address: advertised.address, key, pairedLast: false }, request.clock);
 				if (request.virtualIp?.address) {
 					hostModule?.eventEmitter.emit('host:peer:virtualIp:received', request.virtualIp);
 				}
@@ -877,7 +877,7 @@ const attachNamespace = () => {
 				return;
 			}
 
-			await savePeer({ id: payload.node.id, name: payload.node.name, address: payload.node.address, key: payload.key }, payload.clock);
+			await savePeer({ id: payload.node.id, name: payload.node.name, address: payload.node.address, key: payload.key, pairedLast: (payload.pairedLast === true) }, payload.clock);
 			respond({ status: 'ok', clock: await loadClock() });
 		});
 		handle('peer:forget', async (payload, respond) => {
@@ -1131,7 +1131,7 @@ const pairWith = async (nodeId, address, adopting = false) => {
 			throw new Error('Pairing was refused.');
 		}
 
-		await savePeer({ id: response.node.id, name: response.node.name, address, key }, response.clock);
+		await savePeer({ id: response.node.id, name: response.node.name, address, key, pairedLast: true }, response.clock);
 		if (response.virtualIp?.address) {
 			hostModule?.eventEmitter.emit('host:peer:virtualIp:received', response.virtualIp);
 		}
@@ -1155,7 +1155,7 @@ const link = async (first, second) => {
 	log.info(`Linking ${first.name || first.address} with ${second.name || second.address}.`);
 	const key = crypto.randomBytes(KEY_BYTES).toString('hex');
 	await call(first.id, 'peer:link', { node: { id: second.id, name: second.name, address: second.address }, key });
-	await call(second.id, 'peer:link', { node: { id: first.id, name: first.name, address: first.address }, key });
+	await call(second.id, 'peer:link', { node: { id: first.id, name: first.name, address: first.address }, key, pairedLast: true });
 	log.info(`Linked ${first.name || first.address} with ${second.name || second.address}.`);
 };
 
