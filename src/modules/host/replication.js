@@ -43,6 +43,8 @@ const pulling = new Map();
 const newestSnapshots = new Map();
 const sentSummaries = new Map();
 const unreachableTargets = new Set();
+const failingTransfers = new Map();
+const failingPulls = new Map();
 
 const markReachable = (nodeId, name) => {
 	if (unreachableTargets.delete(nodeId)) {
@@ -54,6 +56,19 @@ const markUnreachable = (nodeId, message, error) => {
 	if (!unreachableTargets.has(nodeId)) {
 		unreachableTargets.add(nodeId);
 		log.warn(message, error);
+	}
+};
+
+const markWorking = (failing, key, message) => {
+	if (failing.delete(key)) {
+		log.info(message);
+	}
+};
+
+const markFailing = (failing, key, state, ...values) => {
+	if (failing.get(key) !== state) {
+		failing.set(key, state);
+		log.warn(...values);
 	}
 };
 
@@ -264,6 +279,16 @@ const forgetRemovedNodes = async () => {
 			transfers.delete(key);
 		}
 	});
+	failingTransfers.forEach((state, key) => {
+		if (!nodeIds.includes(key.slice(key.lastIndexOf('|') + 1))) {
+			failingTransfers.delete(key);
+		}
+	});
+	failingPulls.forEach((state, key) => {
+		if (!peerIds.includes(key.slice(key.lastIndexOf('|') + 1))) {
+			failingPulls.delete(key);
+		}
+	});
 	sentSummaries.forEach((sent, nodeId) => {
 		if (!nodeIds.includes(nodeId)) {
 			sentSummaries.delete(nodeId);
@@ -287,23 +312,18 @@ const estimateSize = async (dataset, fromSnapshot, toSnapshot) => {
 const request = async (target, node, size = null) => {
 	const key = keyOf(target.dataset, target.nodeId);
 	const now = Date.now();
-	const previous = transfers.get(key);
 	transfers.set(key, { state: 'running', sent: 0, total: 0, lastAttemptAt: now, updatedAt: now });
 	await publish();
 	try {
 		const { isQueued } = await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset, isUrgent: urgentKeys.has(key), size });
-		log.info(`Asked ${node.name || node.address} to replicate ${target.dataset}.`);
 		if (isQueued) {
 			transfers.set(key, { state: 'queued', lastAttemptAt: now, updatedAt: Date.now() });
 			await publish();
 		}
 	} catch (error) {
-		if (!previous?.requestFailed) {
-			const destination = (error.address ? `${node.name || node.address} at ${error.address}` : (node.name || node.address));
-			log.warn(`Could not ask ${destination} to replicate ${target.dataset}:`, error);
-		}
-
-		transfers.set(key, { state: 'failed', error: error.message, requestFailed: true, lastAttemptAt: now, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+		const destination = (error.address ? `${node.name || node.address} at ${error.address}` : (node.name || node.address));
+		markFailing(failingTransfers, key, 'unasked', `Could not ask ${destination} to replicate ${target.dataset}:`, error);
+		transfers.set(key, { state: 'failed', error: error.message, lastAttemptAt: now, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
 		await publish();
 	}
 };
@@ -429,6 +449,7 @@ const toggleReplication = async (job, module) => {
 	}
 
 	transfers.delete(keyOf(dataset, nodeId));
+	failingTransfers.delete(keyOf(dataset, nodeId));
 	log.info(`Replication of ${dataset} to ${node.name || node.address} turned ${(isEnabled ? 'on' : 'off')}.`);
 	await publish();
 	return `Replication of ${name} to ${node.name || node.address} turned ${(isEnabled ? 'on' : 'off')}.`;
@@ -450,13 +471,13 @@ const receiveStatus = async (peer, payload) => {
 	} else if (state === 'succeeded') {
 		await saveRecord({ dataset, nodeId: peer.id, lastSucceededAt: now, lastSnapshot: payload.lastSnapshot, oldestSnapshotAt: (Number(payload.oldestSnapshotAt) || null) });
 		transfers.set(key, { state, updatedAt: now });
-		log.info(`${peer.name || peer.address} replicated ${dataset}.`);
+		markWorking(failingTransfers, key, `${peer.name || peer.address} replicates ${dataset} again.`);
 	} else if (state === 'interrupted') {
 		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_INTERRUPTION_MS, updatedAt: now });
-		log.warn(`Replication of ${dataset} to ${peer.name || peer.address} was interrupted: ${payload.error}`);
+		markFailing(failingTransfers, key, 'interrupted', `Replication of ${dataset} to ${peer.name || peer.address} was interrupted: ${payload.error}`);
 	} else {
 		transfers.set(key, { state: 'failed', error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
-		log.warn(`Replication of ${dataset} to ${peer.name || peer.address} failed: ${payload.error}`);
+		markFailing(failingTransfers, key, 'failed', `Replication of ${dataset} to ${peer.name || peer.address} failed: ${payload.error}`);
 	}
 
 	await publish();
@@ -548,6 +569,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 
 			hostModule.eventEmitter.emit('replication:received');
 			const snapshots = receivedSnapshots.filter((snapshot) => { return !destroyedSnapshots.has(snapshot.name); });
+			markWorking(failingPulls, keyOf(dataset, peer.id), `Replicating ${dataset} from ${peer.name || peer.address} works again.`);
 			await report(peer, dataset, { state: 'succeeded', lastSnapshot: (snapshots.at(-1)?.name || ''), oldestSnapshotAt: (snapshots[0]?.createdAt || null) });
 			return;
 		}
@@ -558,10 +580,10 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			return;
 		}
 
-		log.warn(`Replicating ${dataset} from ${peer.name || peer.address} failed: ${error}`);
+		markFailing(failingPulls, keyOf(dataset, peer.id), 'failed', `Replicating ${dataset} from ${peer.name || peer.address} failed: ${error}`);
 		await report(peer, dataset, { state: 'failed', error: 'The replication did not finish.' });
 	} catch (caught) {
-		log.warn(`Replicating ${dataset} from ${peer.name || peer.address} failed:`, caught);
+		markFailing(failingPulls, keyOf(dataset, peer.id), 'failed', `Replicating ${dataset} from ${peer.name || peer.address} failed:`, caught);
 		await reporting;
 		await report(peer, dataset, { state: 'failed', error: 'The replication did not finish.' });
 	}
