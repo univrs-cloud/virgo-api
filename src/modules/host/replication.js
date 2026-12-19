@@ -776,6 +776,26 @@ const replicateNow = async (dataset, nodeId, timeoutMs) => {
 	}
 };
 
+const retryReplication = async (job, module) => {
+	const { dataset, nodeId } = job.data.config;
+	const node = (await readNodes()).find((entry) => { return entry.id === nodeId; });
+	if (!node) {
+		throw new Error('That node is no longer adopted.');
+	}
+
+	const name = dataset.slice(dataset.lastIndexOf('/') + 1);
+	const key = keyOf(dataset, nodeId);
+	const transfer = transfers.get(key);
+	if (transfer?.state !== 'failed') {
+		return `Replication of ${name} to ${node.name || node.address} is no longer failing.`;
+	}
+
+	await module.updateJobProgress(job, `Retrying replication of ${name} to ${node.name || node.address}...`);
+	transfers.set(key, { ...transfer, nextAttemptAt: null });
+	check(key);
+	return `Replication of ${name} to ${node.name || node.address} is queued to start again.`;
+};
+
 const register = (module) => {
 	hostModule = module;
 	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
@@ -810,10 +830,12 @@ export default {
 		{ run: reportQueued, interval: QUEUED_REPORT_MS, keepAlive: true }
 	],
 	commands: {
-		'host:replications:toggle': { job: 'host:replications:toggle' }
+		'host:replications:toggle': { job: 'host:replications:toggle' },
+		'host:replications:retry': { job: 'host:replications:retry', parallel: true }
 	},
 	jobs: {
 		'host:replications:toggle': toggleReplication,
+		'host:replications:retry': retryReplication,
 		'host:replications:check': async () => {
 			await check();
 			return ``;
