@@ -55,9 +55,15 @@ const queueReplicationCheck = async (datasets) => {
 		host: config.redis.host,
 		port: config.redis.port
 	};
-	const queue = new Queue(getSnapshotsQueueName('host'), { connection });
+	const queue = new Queue(getSnapshotsQueueName('host'), {
+		connection,
+		defaultJobOptions: {
+			removeOnComplete: 100,
+			removeOnFail: 100
+		}
+	});
 	try {
-		await queue.add('host:replications:check', {}, { jobId: randomUUID(), removeOnComplete: 1, removeOnFail: 1 });
+		await queue.add('host:replications:check', {}, { jobId: randomUUID() });
 	} catch (error) {
 		console.error('Could not start replicating the new snapshots:', error.message || error);
 		process.exitCode = 1;

@@ -262,13 +262,7 @@ class BaseModule {
 			await queue.upsertJobScheduler(
 				name,
 				pattern,
-				{
-					name: name,
-					opts: {
-						removeOnComplete: 1,
-						removeOnFail: 1
-					}
-				}
+				{ name: name }
 			);
 		} catch (error) {
 			this.#log.error(`Error starting job:`, error);
@@ -543,7 +537,8 @@ class BaseModule {
 				await this.updateJobProgress(job, result);
 			}
 		});
-		worker.on('failed', async (job) => {
+		worker.on('failed', async (job, error) => {
+			this.#log.error(`Job ${job?.name} failed:`, error);
 			if (job) {
 				await this.updateJobProgress(job, ``);
 			}
@@ -558,7 +553,7 @@ class BaseModule {
 			host: config.redis.host,
 			port: config.redis.port
 		};
-		const defaultOpts = {
+		const defaultJobOptions = {
 			removeOnComplete: 100,
 			removeOnFail: 100
 		};
@@ -566,7 +561,7 @@ class BaseModule {
 		const queueName = getQueueName(this.#name);
 		this.#queue = new Queue(queueName, {
 			connection,
-			defaultJobOptions: defaultOpts
+			defaultJobOptions
 		});
 		this.#worker = new Worker(
 			queueName,
@@ -580,7 +575,7 @@ class BaseModule {
 		const scheduledName = getScheduledQueueName(this.#name);
 		this.#scheduledQueue = new Queue(scheduledName, {
 			connection,
-			defaultJobOptions: defaultOpts
+			defaultJobOptions
 		});
 		this.#scheduledWorker = new Worker(
 			scheduledName,
@@ -596,7 +591,7 @@ class BaseModule {
 			const parallelName = getParallelQueueName(this.#name);
 			this.#parallelQueue = new Queue(parallelName, {
 				connection,
-				defaultJobOptions: defaultOpts
+				defaultJobOptions
 			});
 			this.#parallelWorker = new Worker(
 				parallelName,
@@ -612,7 +607,7 @@ class BaseModule {
 			const snapshotsName = getSnapshotsQueueName(this.#name);
 			this.#snapshotsQueue = new Queue(snapshotsName, {
 				connection,
-				defaultJobOptions: defaultOpts
+				defaultJobOptions
 			});
 			this.#snapshotsWorker = new Worker(
 				snapshotsName,
