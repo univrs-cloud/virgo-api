@@ -20,7 +20,7 @@
 		"init": "systemd",
 		"install_dir": "/var/www",
 		"extra_files": "deb-extra",
-		"dependencies": "apt-show-versions,smartmontools,nvme-cli,jq,msmtp-mta,bsd-mailx,redis-server,iputils-arping,network-manager,avahi-daemon,avahi-utils,zip,mbuffer,pv,python3,conntrack",
+		"dependencies": "python3,redis-server,zfsutils-linux,sanoid,mbuffer,pv,smartmontools,nvme-cli,samba,network-manager,iputils-arping,iptables,conntrack,fail2ban,avahi-daemon,avahi-utils,openssh-client,msmtp-mta,bsd-mailx,apt-show-versions,jq,zip",
 		"user": "root",
 		"templates": {
 			"preinst": "templates/preinstall",
