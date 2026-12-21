@@ -163,6 +163,7 @@ const publish = async () => {
 			state: (transfer?.state || (record?.lastSucceededAt ? 'succeeded' : 'pending')),
 			sent: (transfer?.sent ?? null),
 			total: (transfer?.total ?? null),
+			speed: (transfer?.speed ?? null),
 			error: (transfer?.error ?? null),
 			lastAttemptAt: (transfer?.lastAttemptAt ?? null),
 			nextAttemptAt: (transfer?.nextAttemptAt ? Math.ceil(transfer.nextAttemptAt / CHECK_SCHEDULE_MS) * CHECK_SCHEDULE_MS : null),
@@ -463,9 +464,12 @@ const receiveStatus = async (peer, payload) => {
 	}
 
 	const now = Date.now();
-	const lastAttemptAt = (transfers.get(key)?.lastAttemptAt ?? now);
+	const previous = transfers.get(key);
+	const lastAttemptAt = (previous?.lastAttemptAt ?? now);
 	if (state === 'running') {
-		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), lastAttemptAt, updatedAt: now });
+		const sent = (Number(payload.sent) || 0);
+		const speed = (previous?.state === 'running' && previous.speed !== undefined && sent >= previous.sent && now > previous.updatedAt ? Math.round((sent - previous.sent) / (now - previous.updatedAt) * 1000) : null);
+		transfers.set(key, { state, sent, total: (Number(payload.total) || 0), speed, lastAttemptAt, updatedAt: now });
 	} else if (state === 'queued') {
 		transfers.set(key, { state, lastAttemptAt, updatedAt: now });
 	} else if (state === 'succeeded') {
