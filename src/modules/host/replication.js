@@ -11,6 +11,7 @@ const log = createLog('host:replication');
 const SSH_CONFIG_PATH = '/etc/virgo-replication/ssh_config';
 const NAME_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const SIZE_PATTERN = /\(~ ([0-9.]+) (KB|MB|GB)(?: remaining)?\)/;
+const UP_TO_DATE_PATTERN = /no snapshots on source newer than (\S+) on target/;
 const SIZE_UNITS = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
 const CHECK_INTERVAL_MS = 60000;
 const CHECK_SCHEDULE_MINUTES = 15;
@@ -556,10 +557,18 @@ const transfer = async (peer, isExternal, dataset, running) => {
 				reporting = report(peer, dataset, { state: 'running', sent, total: Math.max(total, sent) }).finally(() => { isReporting = false; });
 			}
 		});
-		const { exitCode } = await subprocess;
+		const { exitCode, stdout } = await subprocess;
 		await reporting;
 		if (exitCode === 0) {
 			const receivedSnapshots = await readSnapshots(local);
+			const newestOnSource = stdout.match(UP_TO_DATE_PATTERN)?.[1];
+			const newestOnSourceIndex = receivedSnapshots.findIndex((snapshot) => { return snapshot.name === newestOnSource; });
+			if (newestOnSourceIndex !== -1 && newestOnSourceIndex < receivedSnapshots.length - 1) {
+				await execa('zfs', ['rollback', '-r', `${local}@${newestOnSource}`]);
+				receivedSnapshots.splice(newestOnSourceIndex + 1);
+				log.info(`Rolled ${local} back to ${newestOnSource}, the newest snapshot on ${peer.name || peer.address}.`);
+			}
+
 			const appUpdateSnapshots = receivedSnapshots.filter((snapshot) => { return snapshot.name.startsWith(poolUtils.APP_UPDATE_SNAPSHOT_PREFIX); });
 			const destroyedSnapshots = new Set();
 			for (const snapshot of appUpdateSnapshots.slice(0, -1)) {

@@ -91,7 +91,7 @@ def parse_options(arguments, flags, value_flags):
 def read_token(token):
 	result = subprocess.run(['zfs', 'send', '-nv', '-t', token], capture_output=True, text=True, env=ENVIRONMENT, timeout=TOKEN_CHECK_TIMEOUT)
 	if result.returncode != 0:
-		raise Refused('the resume token cannot be used')
+		raise Refused(result.stderr.strip() or 'the resume token cannot be used')
 
 	fields = {}
 	for line in result.stdout.splitlines():
