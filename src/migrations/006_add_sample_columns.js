@@ -18,10 +18,15 @@ const exists = async (target) => {
 	}
 };
 
-const addSampleArc = async () => {
+const COLUMNS = [
+	{ name: 'arc', definition: 'INTEGER NOT NULL DEFAULT 0' },
+	{ name: 'cpuTemperature', definition: 'REAL' }
+];
+
+const addSampleColumns = async () => {
 	try {
 		if (!await exists(STATS_DATABASE_FILE)) {
-			log.info(`No stats database file found. Skipping the sample arc column.`);
+			log.info(`No stats database file found. Skipping the sample columns.`);
 			return;
 		}
 
@@ -30,24 +35,25 @@ const addSampleArc = async () => {
 
 		const columns = await sequelize.query('PRAGMA table_info(`Samples`)', { type: QueryTypes.SELECT });
 		if (columns.length === 0) {
-			log.info(`No Samples table found. Skipping the sample arc column.`);
+			log.info(`No Samples table found. Skipping the sample columns.`);
 			return;
 		}
 
-		if (columns.some((column) => { return column.name.toLowerCase() === 'arc'; })) {
-			log.info(`Samples already has the arc column. Skipping.`);
-			return;
-		}
+		for (const { name, definition } of COLUMNS) {
+			if (columns.some((column) => { return column.name.toLowerCase() === name.toLowerCase(); })) {
+				continue;
+			}
 
-		await sequelize.query('ALTER TABLE `Samples` ADD COLUMN `arc` INTEGER NOT NULL DEFAULT 0');
-		log.info(`Added the arc column to Samples.`);
+			await sequelize.query(`ALTER TABLE \`Samples\` ADD COLUMN \`${name}\` ${definition}`);
+			log.info(`Added the ${name} column to Samples.`);
+		}
 	} catch (error) {
-		log.error(`Adding the sample arc column failed:`, error);
+		log.error(`Adding the sample columns failed:`, error);
 	}
 };
 
 if (isMainModule) {
-	addSampleArc();
+	addSampleColumns();
 }
 
-export default addSampleArc;
+export default addSampleColumns;

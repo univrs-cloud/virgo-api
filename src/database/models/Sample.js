@@ -10,6 +10,10 @@ const Sample = sequelize.define('Sample', {
 		type: DataTypes.FLOAT,
 		allowNull: false
 	},
+	cpuTemperature: {
+		type: DataTypes.FLOAT,
+		allowNull: true
+	},
 	memory: {
 		type: DataTypes.INTEGER,
 		allowNull: false

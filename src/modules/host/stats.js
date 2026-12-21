@@ -20,6 +20,7 @@ let history = [];
 let savedUntil = 0;
 let defaultInterface = null;
 let previousReading = null;
+let cpuTemperatureFiles = null;
 let saveQueue = Promise.resolve();
 
 const saveSamples = async () => {
@@ -104,7 +105,7 @@ const getNetworkRate = (network, previousNetwork, seconds) => {
 const recordSample = async (module) => {
 	try {
 		const time = Date.now();
-		const [memory, arc, network] = await Promise.all([readMemory(), readArcSize(), readNetworkBytes(module)]);
+		const [temperature, memory, arc, network] = await Promise.all([readCpuTemperature(), readMemory(), readArcSize(), readNetworkBytes(module)]);
 		const reading = { time, cpu: readCpuTimes(), network };
 		if (previousReading) {
 			const cpuTotal = reading.cpu.total - previousReading.cpu.total;
@@ -113,6 +114,7 @@ const recordSample = async (module) => {
 			const sample = {
 				time: Math.round(time / 1000) * 1000,
 				cpu: (cpuTotal > 0 ? Math.round((cpuBusy / cpuTotal) * 1000) / 10 : 0),
+				cpuSensors: { temperature },
 				memory: memory.used,
 				arc,
 				rx,
@@ -151,57 +153,63 @@ const toCelsius = (millidegrees) => {
 	return Math.round(parseInt(millidegrees, 10) / 100) / 10;
 };
 
-const readHwmonTemperature = async () => {
-	const readings = [];
+const findHwmonCpuTemperatureFiles = async () => {
+	const sensors = [];
 	for (const monitor of await readEntries(HWMON_DIR, 'hwmon')) {
 		const labels = (await readEntries(path.join(HWMON_DIR, monitor), 'temp')).filter((entry) => { return entry.endsWith('_label'); });
 		for (const label of labels) {
-			readings.push({
+			const file = path.join(HWMON_DIR, monitor, label.replace(/_label$/, '_input'));
+			sensors.push({
 				label: ((await readText(path.join(HWMON_DIR, monitor, label))) ?? '').toLowerCase(),
-				value: await readText(path.join(HWMON_DIR, monitor, label.replace(/_label$/, '_input')))
+				file: (await readText(file) ? file : null)
 			});
 		}
 	}
 
-	const tdieIndex = readings.findIndex((reading) => { return reading.label.includes('tdie'); });
-	let temperature = null;
+	const tdieIndex = sensors.findIndex((sensor) => { return sensor.label.includes('tdie'); });
+	let main = null;
 	const cores = [];
-	for (const { label, value } of (tdieIndex === -1 ? readings : readings.slice(tdieIndex))) {
-		if (!value || !label) {
+	for (const { label, file } of (tdieIndex === -1 ? sensors : sensors.slice(tdieIndex))) {
+		if (!file || !label) {
 			continue;
 		}
 
 		if (label === 'tctl') {
-			temperature = toCelsius(value);
+			main = file;
 		}
 		if (label.startsWith('core')) {
-			cores.push(toCelsius(value));
-		} else if (temperature === null && (label.includes('package') || label.includes('physical') || label === 'tccd1')) {
-			temperature = toCelsius(value);
+			cores.push(file);
+		} else if (main === null && (label.includes('package') || label.includes('physical') || label === 'tccd1')) {
+			main = file;
 		}
 	}
-
-	if (temperature === null && cores.length > 0) {
-		temperature = Math.round(cores.reduce((sum, core) => { return sum + core; }, 0) / cores.length);
-	}
-	return temperature;
+	return (main ? [main] : cores);
 };
 
-const readThermalTemperature = async () => {
+const findThermalCpuTemperatureFiles = async () => {
 	for (const zone of await readEntries(THERMAL_DIR, 'thermal_zone')) {
 		const type = await readText(path.join(THERMAL_DIR, zone, 'type'));
-		const temperature = await readText(path.join(THERMAL_DIR, zone, 'temp'));
-		if (type?.toLowerCase().includes('cpu') && temperature) {
-			return toCelsius(temperature);
+		const file = path.join(THERMAL_DIR, zone, 'temp');
+		if (type?.toLowerCase().includes('cpu') && await readText(file)) {
+			return [file];
 		}
 	}
 
-	const fallback = await readText(path.join(THERMAL_DIR, 'thermal_zone0', 'temp'));
-	return (fallback ? toCelsius(fallback) : null);
+	const fallback = path.join(THERMAL_DIR, 'thermal_zone0', 'temp');
+	return (await readText(fallback) ? [fallback] : []);
 };
 
 const readCpuTemperature = async () => {
-	return (await readHwmonTemperature()) ?? (await readThermalTemperature());
+	if (!cpuTemperatureFiles) {
+		const hwmonFiles = await findHwmonCpuTemperatureFiles();
+		cpuTemperatureFiles = (hwmonFiles.length > 0 ? hwmonFiles : await findThermalCpuTemperatureFiles());
+	}
+
+	const temperatures = (await Promise.all(cpuTemperatureFiles.map(readText))).filter(Boolean).map(toCelsius);
+	if (temperatures.length === 0) {
+		return null;
+	}
+	return (temperatures.length === 1 ? temperatures[0] : Math.round(temperatures.reduce((sum, temperature) => { return sum + temperature; }, 0) / temperatures.length));
 };
 
 const readFanSpeed = async () => {
@@ -211,7 +219,7 @@ const readFanSpeed = async () => {
 
 const getCpuSensors = async (module) => {
 	try {
-		module.setState('cpuSensors', { temperature: { main: await readCpuTemperature() }, fan: await readFanSpeed() });
+		module.setState('cpuSensors', { fan: await readFanSpeed() });
 	} catch (error) {
 		log.error('getCpuSensors:', error);
 		module.setState('cpuSensors', false);
