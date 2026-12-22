@@ -652,6 +652,20 @@ const report = async (peer, dataset, status) => {
 	}
 };
 
+const makeReplica = async (dataset, nodeId) => {
+	const { mode, rule } = ((await sanoidUtils.getPolicies([dataset]))[dataset] || {});
+	await execa('zfs', ['set', `${poolUtils.REPLICA_PROPERTY}=${nodeId}`, dataset]);
+	if (mode !== 'enabled') {
+		return;
+	}
+
+	try {
+		await (rule ? sanoidUtils.setReplica(dataset, rule) : sanoidUtils.setMode(dataset, 'paused'));
+	} catch (error) {
+		log.error(`Could not stop taking snapshots of ${dataset}, which is a replica now:`, error);
+	}
+};
+
 const localDatasetOf = (peer, isExternal, dataset) => {
 	return (isExternal ? `${poolUtils.REPLICAS_DATASET}/${externalPeersUtils.storeIdOf(peer)}/${dataset.slice(poolUtils.POOL_NAME.length + 1)}` : dataset);
 };
@@ -818,7 +832,8 @@ const pull = async (peer, isExternal, payload) => {
 		}
 
 		log.warn(`${local} becomes a replica of ${peer.name || peer.address}, which holds the virtual IP; changes made here since the last common snapshot are dropped.`);
-		await execa('zfs', ['set', `${poolUtils.REPLICA_PROPERTY}=${peer.id}`, local]);
+		await makeReplica(local, peer.id);
+		refreshLists();
 	}
 
 	const existing = pulling.get(local);
@@ -931,7 +946,6 @@ const markReplicas = async () => {
 	const name = (holder?.name || holder?.address || virtualIpHolder);
 	const replicas = await datasetsUtils.listReplicas();
 	const datasets = (await readRecords()).filter((record) => { return record.nodeId === virtualIpHolder && record.lastSucceededAt && !replicas.includes(record.dataset); }).map((record) => { return record.dataset; });
-	const policies = await sanoidUtils.getPolicies(datasets);
 	let hasMarked = false;
 	for (const dataset of datasets) {
 		try {
@@ -939,10 +953,8 @@ const markReplicas = async () => {
 				continue;
 			}
 
-			await execa('zfs', ['set', `${poolUtils.REPLICA_PROPERTY}=${virtualIpHolder}`, dataset]);
+			await makeReplica(dataset, virtualIpHolder);
 			hasMarked = true;
-			const { mode, rule } = (policies[dataset] || {});
-			await ((mode === 'enabled' && rule) ? sanoidUtils.setReplica(dataset, rule) : sanoidUtils.setMode(dataset, 'paused'));
 			log.info(`${dataset} is now a replica of ${name}, which holds the virtual IP.`);
 		} catch (error) {
 			log.error(`Could not make ${dataset} a replica of ${name}:`, error);
