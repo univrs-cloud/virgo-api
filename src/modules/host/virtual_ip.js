@@ -17,6 +17,7 @@ const HANDOVER_SETTLE_MS = 60000;
 
 let isVirtualIpMoving = false;
 let movingTimer = null;
+let movingQueue = Promise.resolve();
 let isStopping = false;
 
 const toInteger = (address) => {
@@ -383,6 +384,12 @@ const setVirtualIpMoving = (isActive, module) => {
 	module.eventEmitter.emit('host:network:virtualIp:moving:updated', isActive);
 };
 
+const propagateMoving = (isActive, module) => {
+	movingQueue = movingQueue.then(() => { return module.getPlugin('peer')?.broadcast('virtualIp:moving', { isActive }); }).catch((error) => {
+		log.warn('Could not tell the other nodes whether the virtual IP is being handed over:', error);
+	});
+};
+
 const finishHandover = async (module) => {
 	const { virtualIp } = await DataService.getConfiguration();
 	if (isVirtualIpMoving && discovery.discover().some((node) => { return node.holdsVirtualIp && node.virtualIp === virtualIp?.address; }) && !await networkUtils.holdsAddress(virtualIp.address)) {
@@ -555,6 +562,9 @@ const register = (module) => {
 	});
 	module.eventEmitter.on('host:network:virtualIp:updated', () => {
 		propagate(module);
+	});
+	module.eventEmitter.on('host:network:virtualIp:moving:updated', (isActive) => {
+		propagateMoving(isActive, module);
 	});
 	module.eventEmitter.on('host:network:interface:updated', () => {
 		reassert(module);

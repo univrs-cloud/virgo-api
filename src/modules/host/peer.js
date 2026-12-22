@@ -1182,6 +1182,10 @@ const attachNamespace = () => {
 			hostModule?.eventEmitter.emit('host:peer:virtualIp:configure', payload.virtualIp);
 			respond({ status: 'ok' });
 		});
+		handle('virtualIp:moving', async (payload, respond) => {
+			hostModule?.eventEmitter.emit('host:peer:virtualIp:moving', connection.identity.peer.id, payload.isActive === true);
+			respond({ status: 'ok' });
+		});
 		handle('virtualIp:current', async (payload, respond) => {
 			respond({ status: 'ok', virtualIp: await virtualIpConfiguration() });
 		});

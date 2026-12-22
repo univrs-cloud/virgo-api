@@ -258,6 +258,16 @@ const discover = () => {
 	return [...peers.values()];
 };
 
+const setVirtualIpMoving = (id, isVirtualIpMoving) => {
+	const peer = peers.get(id);
+	if (!peer || peer.isVirtualIpMoving === isVirtualIpMoving) {
+		return;
+	}
+
+	peers.set(id, { ...peer, isVirtualIpMoving });
+	publish();
+};
+
 const onConnection = (socket, module) => {
 	// A late joiner has missed every change emitted before it connected, so replay the current list.
 	if (socket.isAuthenticated && socket.isAdmin) {
@@ -292,6 +302,9 @@ const register = (module) => {
 		})
 		.on('host:peer:virtualIp:configure', () => {
 			scheduleRefresh();
+		})
+		.on('host:peer:virtualIp:moving', (id, isActive) => {
+			setVirtualIpMoving(id, isActive);
 		});
 };
 

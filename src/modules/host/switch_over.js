@@ -184,6 +184,11 @@ const cancel = async (message) => {
 	}
 };
 
+const cancelInterrupted = async () => {
+	hostModule.eventEmitter.emit('host:network:virtualIp:moving:updated', false);
+	await cancel(RESTARTED_MESSAGE);
+};
+
 const prepare = async (job, peerId) => {
 	const { peers, [ONGOING_KEY]: interrupted } = await DataService.getConfiguration();
 	if (resumesInProgress || interrupted) {
@@ -292,7 +297,7 @@ const resumeApps = async () => {
 	if (configuration[ONGOING_KEY] && !configuration[STATE_KEY]) {
 		await DataService.setConfiguration(virtualIpUtils.TAKEOVER_KEY, null);
 		if (await waitForDocker()) {
-			await cancel(RESTARTED_MESSAGE);
+			await cancelInterrupted();
 		}
 
 		return;
@@ -315,7 +320,7 @@ const resumeApps = async () => {
 const continueUnfinished = async () => {
 	const { [UNFINISHED_KEY]: unfinished, [ONGOING_KEY]: interrupted } = await DataService.getConfiguration();
 	if (interrupted) {
-		await cancel(RESTARTED_MESSAGE);
+		await cancelInterrupted();
 	} else if (unfinished) {
 		await bringUp(unfinished);
 	}
