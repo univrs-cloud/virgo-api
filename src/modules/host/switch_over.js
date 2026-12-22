@@ -21,6 +21,7 @@ const ONGOING_KEY = 'switchOverOngoing';
 const RESTARTED_MESSAGE = 'The node holding the virtual IP restarted, so the virtual IP was not handed over. Try again.';
 const RUNNING_APPS_SETTLE_MS = 30000;
 const STANDBY_CHECK_INTERVAL_MS = 60000;
+const DOCKER_CHECK_INTERVAL_MS = 5000;
 const REPLICATION_TIMEOUT_MS = 6 * 3600000;
 
 let hostModule = null;
@@ -74,6 +75,29 @@ const enableShares = async (shares) => {
 
 const compose = async (name, args) => {
 	await execa('docker', ['compose', '-p', name, ...args], { cwd: path.join(poolUtils.APPS_DIR, name, appsUtils.COMPOSE_DIR) });
+};
+
+const waitForDocker = async () => {
+	let isWaiting = false;
+	while (isHolder && !isStopping) {
+		const { exitCode } = await execa('docker', ['ps', '-q'], { reject: false });
+		if (exitCode === 0) {
+			if (isWaiting) {
+				log.info('Docker is running; starting the apps.');
+			}
+
+			break;
+		}
+
+		if (!isWaiting) {
+			isWaiting = true;
+			log.warn('Docker is not running yet; the apps start as soon as it is.');
+		}
+
+		await new Promise((resolve) => { setTimeout(resolve, DOCKER_CHECK_INTERVAL_MS); });
+	}
+
+	return isHolder && !isStopping;
 };
 
 const pullImages = async (name) => {
@@ -239,6 +263,10 @@ const bringUp = async ({ apps: receivedApps, kept }) => {
 		}
 	}
 
+	if (!await waitForDocker()) {
+		return;
+	}
+
 	const mountpoints = await datasetsUtils.readMountpoints();
 	const isAvailable = (app) => { return mountpoints.some((dataset) => { return dataset.name === `${poolUtils.APPS_DATASET}/${app}`; }); };
 	const available = apps.filter(isAvailable);
@@ -262,7 +290,11 @@ const resumeApps = async () => {
 	const kept = configuration[KEPT_KEY];
 	isHolder = true;
 	if (configuration[ONGOING_KEY] && !configuration[STATE_KEY]) {
-		await cancel(RESTARTED_MESSAGE);
+		await DataService.setConfiguration(virtualIpUtils.TAKEOVER_KEY, null);
+		if (await waitForDocker()) {
+			await cancel(RESTARTED_MESSAGE);
+		}
+
 		return;
 	}
 
@@ -388,6 +420,10 @@ const stopStandbyApps = async () => {
 	try {
 		if (!await isStandby()) {
 			return;
+		}
+
+		if ((await DataService.getConfiguration())[ONGOING_KEY]) {
+			await DataService.setConfiguration(ONGOING_KEY, null);
 		}
 
 		const nodeApps = await datasetsUtils.readNodeApps();

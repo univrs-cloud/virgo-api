@@ -24,10 +24,9 @@ const SAMBA_UNIT = 'smbd.service';
 const SAMBA_CONFIGURATION_FILE = '/etc/samba/smb.conf';
 const SETTLE_INTERVAL_MS = 2000;
 const SETTLE_TIMEOUT_MS = 180000;
-const SAMBA_HOLD_MS = 15 * 60000;
 
 let advertiseQueue = Promise.resolve();
-let sambaHeldUntil = 0;
+let isSambaHeld = false;
 let isVirtualIpMoving = false;
 
 const escapeXml = (value) => {
@@ -233,10 +232,10 @@ const announceCluster = async () => {
 	const isAnnouncing = Boolean(virtualIp?.address && await networkUtils.holdsAddress(virtualIp.address));
 	await setNetbios(isAnnouncing);
 	if (!isAnnouncing) {
-		sambaHeldUntil = 0;
+		isSambaHeld = false;
 	}
 
-	await setSamba((isAnnouncing || !(peers || []).length) && Date.now() >= sambaHeldUntil);
+	await setSamba((isAnnouncing || !(peers || []).length) && !isSambaHeld);
 	if (isAnnouncing && !await isSambaListening(virtualIp.address)) {
 		log.info(`Restarting Samba to serve the shares on ${virtualIp.address}.`);
 		await execa('systemctl', ['try-restart', 'smbd.service']);
@@ -317,11 +316,8 @@ const register = (module) => {
 			advertise();
 		})
 		.on('host:samba:hold', (isHeld) => {
-			sambaHeldUntil = (isHeld ? Date.now() + SAMBA_HOLD_MS : 0);
+			isSambaHeld = isHeld;
 			advertise();
-			if (isHeld) {
-				setTimeout(advertise, SAMBA_HOLD_MS + 1000);
-			}
 		});
 };
 
