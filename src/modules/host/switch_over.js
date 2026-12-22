@@ -15,6 +15,7 @@ const log = createLog('host:switch_over');
 
 const STATE_KEY = 'switchOverState';
 const RUNNING_APPS_KEY = 'runningApps';
+const KEPT_KEY = 'switchOverKept';
 const RUNNING_APPS_SETTLE_MS = 30000;
 const STANDBY_CHECK_INTERVAL_MS = 60000;
 const REPLICATION_TIMEOUT_MS = 6 * 3600000;
@@ -45,6 +46,26 @@ const readShares = async () => {
 	return shares;
 };
 
+const enableShares = async (shares) => {
+	for (const file of poolUtils.SHARE_FILES) {
+		const names = shares.filter((share) => { return share.file === file; }).map((share) => { return share.name; });
+		if (!names.length) {
+			continue;
+		}
+
+		const sharesFile = path.join(poolUtils.SHARES_CONFIG_DIR, file);
+		const sections = ini.parse(await fs.readFile(sharesFile, 'utf8'));
+		for (const name of names) {
+			delete sections[name]?.available;
+		}
+
+		await fs.writeFile(sharesFile, ini.stringify(sections), 'utf8');
+	}
+
+	await execa('smbcontrol', ['all', 'reload-config'], { reject: false });
+	hostModule.eventEmitter.emit('shares:updated');
+};
+
 const compose = async (name, args) => {
 	await execa('docker', ['compose', '-p', name, ...args], { cwd: path.join(poolUtils.APPS_DIR, name, appsUtils.COMPOSE_DIR) });
 };
@@ -66,6 +87,7 @@ const timestamp = () => {
 };
 
 const restore = async (peerId, apps) => {
+	await DataService.setConfiguration(KEPT_KEY, null);
 	hostModule.eventEmitter.emit('host:samba:hold', false);
 	await startApps(apps);
 	try {
@@ -85,18 +107,17 @@ const prepare = async (job, peerId) => {
 	const name = (peer.name || peer.address);
 	const targets = (await hostModule.getPlugin('replication').readTargets()).filter((target) => { return target.nodeId === peerId; }).map((target) => { return target.dataset; });
 	const apps = await readRunningApps();
-	const shares = (await readShares()).filter((share) => { return share.isEnabled; });
 	const mountpoints = await datasetsUtils.readMountpoints();
-	const appDatasets = apps.map((app) => { return `${poolUtils.APPS_DATASET}/${app}`; }).filter((dataset) => { return mountpoints.some((entry) => { return entry.name === dataset; }); });
-	const requiredDatasets = [...new Set([...appDatasets, ...shares.map((share) => { return datasetsUtils.datasetOf(mountpoints, share.path); }).filter((dataset) => { return poolUtils.REPLICATED_PARENTS.some((parent) => { return dataset?.startsWith(`${parent}/`); }); })])];
-	const missing = requiredDatasets.filter((dataset) => { return !targets.includes(dataset); });
-	if (missing.length) {
-		throw new Error(`${missing.join(', ')} ${(missing.length === 1 ? 'is' : 'are')} not replicated to ${name}. Turn replication on for ${(missing.length === 1 ? 'it' : 'them')} first.`);
-	}
-
+	const replicatedApps = apps.filter((app) => { return targets.includes(`${poolUtils.APPS_DATASET}/${app}`); });
+	const keptApps = apps.filter((app) => { return !replicatedApps.includes(app); });
+	const keptShares = (await readShares()).filter((share) => { return share.isEnabled && !targets.includes(datasetsUtils.datasetOf(mountpoints, share.path)); }).map(({ file, name }) => { return { file, name }; });
 	const datasets = targets.filter((dataset) => { return mountpoints.some((entry) => { return entry.name === dataset; }); });
-	await hostModule.getPlugin('peer').call(peerId, 'switchOver:state', { apps });
+	await hostModule.getPlugin('peer').call(peerId, 'switchOver:state', { apps: replicatedApps });
 	try {
+		if (!await DataService.setConfiguration(KEPT_KEY, { apps: keptApps, shares: keptShares })) {
+			throw new Error('The change could not be saved. Try again.');
+		}
+
 		await hostModule.updateJobProgress(job, 'Stopping apps...');
 		for (const app of apps) {
 			await compose(app, ['stop']);
@@ -145,14 +166,25 @@ const resume = async () => {
 	}
 
 	const configuration = await DataService.getConfiguration();
-	const apps = (configuration[STATE_KEY]?.apps ?? configuration[RUNNING_APPS_KEY]);
+	const receivedApps = (configuration[STATE_KEY]?.apps ?? configuration[RUNNING_APPS_KEY]);
+	const kept = configuration[KEPT_KEY];
 	isHolder = true;
-	if (!apps) {
+	if (!receivedApps && !kept) {
 		return;
 	}
 
+	const apps = [...new Set([...(receivedApps || []), ...(kept?.apps || [])])];
 	await DataService.setConfiguration(STATE_KEY, null);
+	await DataService.setConfiguration(KEPT_KEY, null);
 	await hostModule.getPlugin('replication').waitForPromotion();
+	if (kept?.shares?.length) {
+		try {
+			await enableShares(kept.shares);
+		} catch (error) {
+			log.error('Could not turn on the shares that stayed on this node:', error);
+		}
+	}
+
 	const mountpoints = await datasetsUtils.readMountpoints();
 	const available = apps.filter((app) => { return mountpoints.some((dataset) => { return dataset.name === `${poolUtils.APPS_DATASET}/${app}`; }); });
 	await DataService.setConfiguration(RUNNING_APPS_KEY, available);
