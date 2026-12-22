@@ -12,6 +12,16 @@ const SETTLE_MS = 3000;
 const REFRESH_DELAY_MS = 5000;
 const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
+let generation = 0;
+let watcher = null;
+let restartDelay = MIN_RESTART_DELAY_MS;
+let onChange = null;
+let refreshTimer = null;
+let refreshRequested = false;
+const peers = new Map();
+const keyToId = new Map();
+const lastSeen = new Map();
+
 /** avahi-browse escapes `;` inside a field, so splitting on a bare separator would shift every
  * following index whenever a node's name contains one. */
 const splitFields = (line) => {
@@ -81,16 +91,6 @@ const isSamePeer = (first, second) => {
 const serviceKey = (fields) => {
 	return `${fields[1]}|${fields[2]}|${fields[3]}`;
 };
-
-let generation = 0;
-let watcher = null;
-let restartDelay = MIN_RESTART_DELAY_MS;
-let onChange = null;
-let refreshTimer = null;
-let refreshRequested = false;
-const peers = new Map();
-const keyToId = new Map();
-const lastSeen = new Map();
 
 const publish = () => {
 	onChange?.();

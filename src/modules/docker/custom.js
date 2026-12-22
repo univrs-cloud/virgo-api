@@ -8,15 +8,15 @@ import dockerCompose from 'docker-compose';
 import * as yaml from 'js-yaml';
 import validator from 'validator';
 import config from '../../../config.js';
-import docker from '../../utils/docker_client.js';
 import DataService from '../../database/data_service.js';
+import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import * as sanoidUtils from '../../utils/sanoid.js';
 import * as traefikConfigUtils from '../../utils/traefik_config.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
-import { createLog } from '../../utils/log.js';
 import * as portConflictsUtils from '../../utils/port_conflicts.js';
 import * as appsUtils from '../../utils/apps.js';
+import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:custom');
 

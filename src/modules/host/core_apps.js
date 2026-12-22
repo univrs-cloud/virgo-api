@@ -5,11 +5,11 @@ import { execa } from 'execa';
 import { Queue, QueueEvents } from 'bullmq';
 import config from '../../../config.js';
 import DataService from '../../database/data_service.js';
+import * as queues from '../../queues.js';
+import docker from '../../utils/docker_client.js';
 import * as coreAppsUtils from '../../utils/core_apps.js';
 import * as networkUtils from '../../utils/network.js';
 import * as certificateUtils from '../../utils/certificate.js';
-import docker from '../../utils/docker_client.js';
-import { getQueueName } from '../../queues.js';
 import * as poolUtils from '../../utils/pool.js';
 import * as appsUtils from '../../utils/apps.js';
 import { createLog } from '../../utils/log.js';
@@ -129,7 +129,7 @@ const reinstallCoreApps = async (job, module, apps) => {
 		host: config.redis.host,
 		port: config.redis.port
 	};
-	const queueName = getQueueName('docker');
+	const queueName = queues.getQueueName('docker');
 	const queue = new Queue(queueName, { connection });
 	const queueEvents = new QueueEvents(queueName, { connection });
 	try {

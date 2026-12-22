@@ -1,4 +1,4 @@
-import { cleanupQueues } from '../queues.js';
+import * as queues from '../queues.js';
 import createRuntimeModule from './runtime/index.js';
 import createJobModule from './job/index.js';
 import createConfigurationModule from './configuration/index.js';
@@ -11,7 +11,7 @@ import createIndexerModule from './indexer/index.js';
 import createWeatherModule from './weather/index.js';
 
 export default async () => {
-	await cleanupQueues();
+	await queues.cleanupQueues();
 
 	const modules = [
 		createRuntimeModule(),

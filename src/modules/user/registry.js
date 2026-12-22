@@ -21,6 +21,9 @@ const MAX_UID = 10000;
 const SAMBA_PASSWORD_PATTERN = /^[0-9a-f]{32}$/i;
 const NOLOGIN_SHELL = '/usr/sbin/nologin';
 
+let isHolder = null;
+let importing = Promise.resolve();
+
 const poolExists = async () => {
 	const { exitCode } = await execa('zpool', ['list', '-j', '-o', 'name', poolUtils.POOL_NAME], { reject: false });
 	return exitCode === 0;
@@ -317,9 +320,6 @@ const importReceivedUsers = async (module) => {
 	await fs.rm(RECEIVED_USERS_PATH, { force: true });
 	module.eventEmitter.emit('users:updated');
 };
-
-let isHolder = null;
-let importing = Promise.resolve();
 
 const queueImport = (module) => {
 	importing = importing.then(() => { return importReceivedUsers(module); }).catch((error) => {

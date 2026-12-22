@@ -1,8 +1,8 @@
+import { execaSync } from 'execa';
 import * as database from './db.js';
 import * as zfs from './zfs.js';
 import * as walker from './walker.js';
 import * as utils from './utils.js';
-import { execaSync } from 'execa';
 import { BATCH_SIZE } from './constants.js';
 import { NEXTCLOUD_APP, NEXTCLOUD_DATASET, FOLDERS_DATASET, isInScope, SCOPE_VERSION } from './scope.js';
 import { makeSnapshotStatError, isSnapshotStatFailure, primeMountReadable } from './snapshot_util.js';

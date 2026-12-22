@@ -1,11 +1,11 @@
 import BaseModule from '../base.js';
-import { QUEUE_NAMES } from '../../queues.js';
+import * as queues from '../../queues.js';
 
 // Exclude job-jobs (self) and weather-jobs from monitoring
 const EXCLUDED_FROM_MONITORING = ['job-jobs', 'weather-jobs', 'runtime-jobs'];
 
 class JobModule extends BaseModule {
-	#queues = QUEUE_NAMES.filter((name) => {
+	#queues = queues.QUEUE_NAMES.filter((name) => {
 		if (name.endsWith('-scheduled-jobs') || name.endsWith('-snapshots-jobs')) {
 			return false;
 		}

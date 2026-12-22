@@ -3,14 +3,14 @@ import { promises as fs } from 'fs';
 import { execa } from 'execa';
 import camelcaseKeys from 'camelcase-keys';
 import dockerCompose from 'docker-compose';
+import DataService from '../../database/data_service.js';
 import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
-import DataService from '../../database/data_service.js';
 import * as sanoidUtils from '../../utils/sanoid.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import * as datasetsUtils from '../../utils/datasets.js';
-import { createLog } from '../../utils/log.js';
 import * as portConflictsUtils from '../../utils/port_conflicts.js';
+import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:perform_action');
 

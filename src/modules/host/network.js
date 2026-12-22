@@ -4,9 +4,9 @@ import validator from 'validator';
 import appConfig from '../../../config.js';
 import DataService from '../../database/data_service.js';
 import { checkDomainAvailability } from '../configuration/fleet.js';
+import * as discovery from './discovery.js';
 import * as networkUtils from '../../utils/network.js';
 import * as setupStateUtils from '../../utils/setup_state.js';
-import * as discovery from './discovery.js';
 
 const DEFAULT_DNS_SERVER = '1.1.1.1';
 const FLEET_ZONE = appConfig.fleet.zone;

@@ -6,8 +6,8 @@ import controllers from './controllers/index.js';
 import error404Handler from './middleware/error_404_handler.js';
 import errorHandler from './middleware/error_handler.js';
 import frameAncestorsHandler from './middleware/frame_ancestors_handler.js';
-import * as trustedProxyUtils from './utils/trusted_proxy.js';
 import { relayAcmeChallenge } from './modules/configuration/fleet.js';
+import * as trustedProxyUtils from './utils/trusted_proxy.js';
 
 function createApp() {
 	const app = express();

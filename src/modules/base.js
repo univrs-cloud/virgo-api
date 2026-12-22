@@ -4,10 +4,11 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'crypto';
 import { Queue, Worker } from 'bullmq';
 import config from '../../config.js';
-import eventEmitter from '../utils/event_emitter.js';
-import * as stateDigestUtils from '../utils/state_digest.js';
-import Poller from '../utils/poller.js';
 import * as socket from '../socket.js';
+import * as queues from '../queues.js';
+import eventEmitter from '../utils/event_emitter.js';
+import Poller from '../utils/poller.js';
+import * as stateDigestUtils from '../utils/state_digest.js';
 import * as setupStateUtils from '../utils/setup_state.js';
 import * as trustedProxyUtils from '../utils/trusted_proxy.js';
 import * as autheliaUtils from '../utils/authelia.js';
@@ -15,7 +16,6 @@ import * as sessionsUtils from '../utils/sessions.js';
 import * as nlpUtils from '../utils/nlp.js';
 import * as proxyCredentialUtils from '../utils/proxy_credential.js';
 import * as privateAddressUtils from '../utils/private_address.js';
-import { getQueueName, getScheduledQueueName, getParallelQueueName, getParallelConcurrency, getSnapshotsQueueName, hasSnapshotsQueue } from '../queues.js';
 import { createLog } from '../utils/log.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -558,7 +558,7 @@ class BaseModule {
 			removeOnFail: 100
 		};
 
-		const queueName = getQueueName(this.#name);
+		const queueName = queues.getQueueName(this.#name);
 		this.#queue = new Queue(queueName, {
 			connection,
 			defaultJobOptions
@@ -572,7 +572,7 @@ class BaseModule {
 		);
 		this.#wireWorkerEvents(this.#worker);
 
-		const scheduledName = getScheduledQueueName(this.#name);
+		const scheduledName = queues.getScheduledQueueName(this.#name);
 		this.#scheduledQueue = new Queue(scheduledName, {
 			connection,
 			defaultJobOptions
@@ -586,9 +586,9 @@ class BaseModule {
 		);
 		this.#wireWorkerEvents(this.#scheduledWorker);
 
-		const parallelConcurrency = getParallelConcurrency(this.#name);
+		const parallelConcurrency = queues.getParallelConcurrency(this.#name);
 		if (parallelConcurrency > 0) {
-			const parallelName = getParallelQueueName(this.#name);
+			const parallelName = queues.getParallelQueueName(this.#name);
 			this.#parallelQueue = new Queue(parallelName, {
 				connection,
 				defaultJobOptions
@@ -603,8 +603,8 @@ class BaseModule {
 			this.#wireWorkerEvents(this.#parallelWorker);
 		}
 
-		if (hasSnapshotsQueue(this.#name)) {
-			const snapshotsName = getSnapshotsQueueName(this.#name);
+		if (queues.hasSnapshotsQueue(this.#name)) {
+			const snapshotsName = queues.getSnapshotsQueueName(this.#name);
 			this.#snapshotsQueue = new Queue(snapshotsName, {
 				connection,
 				defaultJobOptions

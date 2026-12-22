@@ -1,7 +1,7 @@
+import DataChannelSendQueue from './data_channel_send_queue.js';
 import * as fleetProxyUtils from './fleet_proxy.js';
 import * as nodeAuthzTokenUtils from './node_authz_token.js';
 import * as webrtcFrameUtils from './webrtc_frame.js';
-import DataChannelSendQueue from './data_channel_send_queue.js';
 import * as privateAddressUtils from './private_address.js';
 import * as localAssetsUtils from './local_assets.js';
 import { createLog } from './log.js';
@@ -36,6 +36,11 @@ const SESSION_STATE_ORDER = Object.freeze(Object.values(SESSION_STATE).reduce((r
 	return result;
 }, {}));
 
+let nextContinuationId = 1;
+let bindAddress = null;
+let fleetOfflineTimer = null;
+const sessions = new Map();
+
 const transitionSession = (session, nextState) => {
 	if (!session || SESSION_STATE_ORDER[nextState] < SESSION_STATE_ORDER[session.state]) {
 		return false;
@@ -52,11 +57,6 @@ try {
 } catch (error) {
 	rtc = null;
 }
-
-let nextContinuationId = 1;
-let bindAddress = null;
-let fleetOfflineTimer = null;
-const sessions = new Map();
 
 const setBindAddress = (address) => {
 	bindAddress = address || null;

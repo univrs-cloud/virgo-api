@@ -3,8 +3,8 @@ import { execaSync } from 'execa';
 import { Queue } from 'bullmq';
 import camelcaseKeys from 'camelcase-keys';
 import config from '../config.js';
+import * as queues from '../src/queues.js';
 import docker from '../src/utils/docker_client.js';
-import { getSnapshotsQueueName } from '../src/queues.js';
 import * as poolUtils from '../src/utils/pool.js';
 
 const isChildOf = (dataset, parent) => {
@@ -55,7 +55,7 @@ const queueReplicationCheck = async (datasets) => {
 		host: config.redis.host,
 		port: config.redis.port
 	};
-	const queue = new Queue(getSnapshotsQueueName('host'), {
+	const queue = new Queue(queues.getSnapshotsQueueName('host'), {
 		connection,
 		defaultJobOptions: {
 			removeOnComplete: 100,

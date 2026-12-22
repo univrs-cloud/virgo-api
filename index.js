@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 
 import config from './config.js';
+import DataService from './src/database/data_service.js';
 import { createApp, createAcmeApp } from './src/app.js';
 import { createServer, createAcmeServer } from './src/server.js';
 import * as socket from './src/socket.js';
-import DataService from './src/database/data_service.js';
 import modules from './src/modules/index.js';
-import * as webrtcProxyUtils from './src/utils/webrtc_proxy.js';
 import eventEmitter from './src/utils/event_emitter.js';
+import * as webrtcProxyUtils from './src/utils/webrtc_proxy.js';
 
 async function main() {
 	const app = createApp();

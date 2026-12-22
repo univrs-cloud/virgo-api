@@ -3,7 +3,7 @@ import * as commander from 'commander';
 import { Queue } from 'bullmq';
 import config from '../config.js';
 import DataService from '../src/database/data_service.js';
-import { getQueueName } from '../src/queues.js';
+import * as queues from '../src/queues.js';
 
 const getHostFQDN = () => {
 	try {
@@ -284,7 +284,7 @@ const queueAppInstall = async (name, options) => {
 	}
 
 	async function enqueueDockerJob(jobName, data, doneMessage) {
-		const queueName = getQueueName('docker');
+		const queueName = queues.getQueueName('docker');
 		const connection = {
 			host: config.redis.host,
 			port: config.redis.port

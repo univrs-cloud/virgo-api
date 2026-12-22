@@ -1,10 +1,10 @@
 import * as commander from 'commander';
 import { Queue } from 'bullmq';
 import config from '../config.js';
-import { getQueueName } from '../src/queues.js';
+import * as queues from '../src/queues.js';
 
 const enqueueHostJob = async (jobName, data, doneMessage) => {
-	const queueName = getQueueName('host');
+	const queueName = queues.getQueueName('host');
 	const connection = {
 		host: config.redis.host,
 		port: config.redis.port

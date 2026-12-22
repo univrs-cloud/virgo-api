@@ -1,7 +1,7 @@
-import { execaSync, execa } from 'execa';
 import { createReadStream, promises as fs, readdirSync, statSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import readline from 'readline';
+import { execaSync, execa } from 'execa';
 import { isInScope, scopeGrepPattern } from './scope.js';
 import { resolveRelPath } from './snapshot_util.js';
 import * as database from './db.js';
