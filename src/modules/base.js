@@ -61,6 +61,14 @@ const clientAddress = (socket) => {
 	return (hops.length > 0 ? hops[hops.length - 1] : socket.conn?.remoteAddress);
 };
 
+const failureMessageOf = (error) => {
+	if (error.err?.toLowerCase().includes('toomanyrequests')) {
+		return 'The download server is busy. Wait a minute and try again.';
+	}
+
+	return 'Something went wrong with the app. Try again.';
+};
+
 class BaseModule {
 	#name;
 	#log;
@@ -525,7 +533,14 @@ class BaseModule {
 	async #processJob(job) {
 		for (const plugin of this.#plugins) {
 			if (plugin.jobs && typeof plugin.jobs[job.name] === 'function') {
-				return await plugin.jobs[job.name](job, this);
+				try {
+					return await plugin.jobs[job.name](job, this);
+				} catch (error) {
+					if (error && !error.message) {
+						error.message = failureMessageOf(error);
+					}
+					throw error;
+				}
 			}
 		}
 		throw new Error(`[${this.#name}] Unhandled job: ${job.name}`);
