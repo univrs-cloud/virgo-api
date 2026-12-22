@@ -10,7 +10,7 @@ import * as fleetStateUtils from '../../utils/fleet_state.js';
 import * as emailUtils from '../../utils/email.js';
 import * as networkUtils from '../../utils/network.js';
 import * as nodeIdUtils from '../../utils/node_id.js';
-import * as virtualIp from '../host/virtual_ip.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('configuration:fleet');
@@ -177,7 +177,7 @@ const getNodeIdentifier = async () => {
 
 const getOwnNodeAddress = async () => {
 	try {
-		const configured = await virtualIp.readConfiguration();
+		const configured = await virtualIpUtils.readConfiguration();
 		return (await networkUtils.getOwnAddress(configured?.address || null) || '');
 	} catch (error) {
 		return '';
@@ -190,9 +190,9 @@ const getOwnNodeAddress = async () => {
  * carries a cluster name, whose one record every member shares and has to keep pointing at the virtual IP. */
 const getNodeAddress = async (domainName = '') => {
 	try {
-		const configured = await virtualIp.readConfiguration();
+		const configured = await virtualIpUtils.readConfiguration();
 		const clustered = (domainName.split('.').length >= 3);
-		if (configured?.address && (clustered || await virtualIp.isEnabled())) {
+		if (configured?.address && (clustered || await virtualIpUtils.isEnabled())) {
 			return configured.address;
 		}
 
@@ -207,7 +207,7 @@ const getNodeAddress = async (domainName = '') => {
 
 const refreshWebrtcBindAddress = async () => {
 	try {
-		const configured = await virtualIp.readConfiguration();
+		const configured = await virtualIpUtils.readConfiguration();
 		webrtcProxyUtils.setBindAddress(await networkUtils.getOwnAddress(configured?.address || null));
 	} catch (error) {
 		webrtcProxyUtils.setBindAddress(null);

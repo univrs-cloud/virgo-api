@@ -6,16 +6,19 @@ import * as discovery from './discovery.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import * as atomicFileUtils from '../../utils/atomic_file.js';
 import * as poolUtils from '../../utils/pool.js';
+import * as externalPeersUtils from '../../utils/external_peers.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:cluster_state');
 
-const LOCAL_KINDS = ['users', 'cluster_settings', 'snapshot_rules', 'shortcuts'];
+const LOCAL_KINDS = ['users', 'cluster_settings', 'snapshot_rules', 'replication', 'switch_over', 'shortcuts'];
 const EXTERNAL_KINDS = ['users', 'cluster_settings', 'shortcuts'];
 const LABELS = {
 	users: 'the users',
 	cluster_settings: 'the apps, share settings and icons',
 	snapshot_rules: 'the snapshot rules',
+	replication: 'the replication settings',
+	switch_over: 'the list of running apps',
 	shortcuts: 'the cluster shortcuts'
 };
 const RECORD_PATH = path.join(poolUtils.NODE_CONFIG_DIR, 'cluster_state.json');
@@ -319,6 +322,7 @@ const refresh = () => {
 		} else {
 			notifiedVersion = null;
 			unnotified.clear();
+			notifiedExternals.clear();
 			await followHolder();
 		}
 	}).catch((error) => {
@@ -326,17 +330,18 @@ const refresh = () => {
 	});
 };
 
-const readKept = async (sourceId) => {
+const readKept = async (storeId) => {
 	try {
-		return JSON.parse(await fs.readFile(path.join(poolUtils.REPLICAS_SETTINGS_DIR, sourceId, DIGESTS_FILE), 'utf8')) || {};
+		return JSON.parse(await fs.readFile(path.join(poolUtils.REPLICAS_SETTINGS_DIR, storeId, DIGESTS_FILE), 'utf8')) || {};
 	} catch (error) {
 		return {};
 	}
 };
 
 const pullFrom = (source, state = null) => {
-	const queued = (pulls.get(source.id) ?? Promise.resolve()).then(async () => {
-		const held = await readKept(source.id);
+	const storeId = externalPeersUtils.storeIdOf(source);
+	const queued = (pulls.get(storeId) ?? Promise.resolve()).then(async () => {
+		const held = await readKept(storeId);
 		if (state && fingerprint(EXTERNAL_KINDS, held) === state) {
 			return;
 		}
@@ -346,13 +351,23 @@ const pullFrom = (source, state = null) => {
 			return;
 		}
 
+		const claimed = await hostModule.getPlugin('peer').claimStore(source.id, answer.clusterIds);
+		if (!claimed) {
+			return;
+		}
+
+		if (externalPeersUtils.storeIdOf(claimed) !== storeId) {
+			pullFrom(claimed);
+			return;
+		}
+
 		const kept = await take(source, true, { digests: held, payloads: {} }, answer);
-		await fs.mkdir(path.join(poolUtils.REPLICAS_SETTINGS_DIR, source.id), { recursive: true, mode: 0o700 });
-		await atomicFileUtils.writeFileAtomic(path.join(poolUtils.REPLICAS_SETTINGS_DIR, source.id, DIGESTS_FILE), `${JSON.stringify(kept.digests, null, '\t')}\n`);
+		await fs.mkdir(path.join(poolUtils.REPLICAS_SETTINGS_DIR, storeId), { recursive: true, mode: 0o700 });
+		await atomicFileUtils.writeFileAtomic(path.join(poolUtils.REPLICAS_SETTINGS_DIR, storeId, DIGESTS_FILE), `${JSON.stringify(kept.digests, null, '\t')}\n`);
 	}).catch((error) => {
 		log.warn(`Could not take the cluster settings from ${source.name || source.address}:`, error);
 	});
-	pulls.set(source.id, queued);
+	pulls.set(storeId, queued);
 	return queued;
 };
 
@@ -376,7 +391,8 @@ const serve = async (peer, isExternal, payload) => {
 
 		const payloads = await buildPayloads(true);
 		const digests = digestsOf(payloads);
-		return { status: 'ok', isHolder, digests, payloads: changedPayloads(EXTERNAL_KINDS, digests, payloads, payload?.digests) };
+		const clusterIds = await hostModule.getPlugin('peer').readClusterIds(peer.id);
+		return { status: 'ok', isHolder, clusterIds, digests, payloads: changedPayloads(EXTERNAL_KINDS, digests, payloads, payload?.digests) };
 	}
 
 	const record = await readRecord();
@@ -404,7 +420,7 @@ const currentVersion = async () => {
 
 const changed = async (peer, isExternal, payload) => {
 	if (isExternal) {
-		if (fingerprint(EXTERNAL_KINDS, await readKept(peer.id)) !== payload?.state) {
+		if (fingerprint(EXTERNAL_KINDS, await readKept(externalPeersUtils.storeIdOf(peer))) !== payload?.state) {
 			pullFrom(peer, payload?.state);
 		}
 
@@ -454,6 +470,12 @@ const register = (module) => {
 			refresh();
 		})
 		.on('shares:updated', () => {
+			refresh();
+		})
+		.on('replication:members:updated', () => {
+			refresh();
+		})
+		.on('switchOver:apps:updated', () => {
 			refresh();
 		})
 		.on('host:peers:updated', () => {

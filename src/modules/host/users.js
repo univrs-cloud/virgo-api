@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import * as atomicFileUtils from '../../utils/atomic_file.js';
 import * as poolUtils from '../../utils/pool.js';
+import * as externalPeersUtils from '../../utils/external_peers.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:users');
@@ -49,7 +50,7 @@ const receive = async (peer, payload) => {
 
 const keep = async (peer, payload) => {
 	try {
-		await writeUsers(path.join(poolUtils.REPLICAS_SETTINGS_DIR, peer.id), readIncoming(payload));
+		await writeUsers(path.join(poolUtils.REPLICAS_SETTINGS_DIR, externalPeersUtils.storeIdOf(peer)), readIncoming(payload));
 	} catch (error) {
 		log.warn(`Could not keep the users from ${peer.name || peer.address}:`, error);
 		return { status: 'failed', message: 'The users could not be kept.' };

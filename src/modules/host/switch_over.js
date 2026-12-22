@@ -3,18 +3,27 @@ import path from 'path';
 import { execa } from 'execa';
 import ini from 'ini';
 import DataService from '../../database/data_service.js';
+import * as discovery from './discovery.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import * as datasetsUtils from '../../utils/datasets.js';
 import * as poolUtils from '../../utils/pool.js';
 import * as appsUtils from '../../utils/apps.js';
+import * as coreAppsUtils from '../../utils/core_apps.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:switch_over');
 
 const STATE_KEY = 'switchOverState';
+const RUNNING_APPS_KEY = 'runningApps';
+const RUNNING_APPS_SETTLE_MS = 30000;
+const STANDBY_CHECK_INTERVAL_MS = 60000;
 const REPLICATION_TIMEOUT_MS = 6 * 3600000;
 
 let hostModule = null;
+let isHolder = null;
+let runningAppsTimer = null;
+let isStoppingApps = false;
+const failingStops = new Set();
 
 const readRunningApps = async () => {
 	const nodeApps = await datasetsUtils.readNodeApps();
@@ -60,7 +69,7 @@ const restore = async (peerId, apps) => {
 	hostModule.eventEmitter.emit('host:samba:hold', false);
 	await startApps(apps);
 	try {
-		await hostModule.getPlugin('peer').call(peerId, 'switchOver:state', { apps: [] });
+		await hostModule.getPlugin('peer').call(peerId, 'switchOver:state', { apps: null });
 	} catch (error) {
 		log.warn('Could not tell the other node the switch-over was called off:', error);
 	}
@@ -74,7 +83,7 @@ const prepare = async (job, peerId) => {
 	}
 
 	const name = (peer.name || peer.address);
-	const targets = ((await DataService.getConfiguration()).replicationTargets || []).filter((target) => { return target.nodeId === peerId; }).map((target) => { return target.dataset; });
+	const targets = (await hostModule.getPlugin('replication').readTargets()).filter((target) => { return target.nodeId === peerId; }).map((target) => { return target.dataset; });
 	const apps = await readRunningApps();
 	const shares = (await readShares()).filter((share) => { return share.isEnabled; });
 	const mountpoints = await datasetsUtils.readMountpoints();
@@ -117,38 +126,160 @@ const prepare = async (job, peerId) => {
 	};
 };
 
+const readAppNames = (apps) => {
+	return (Array.isArray(apps) ? apps : []).filter((app) => { return typeof app === 'string'; });
+};
+
 const receiveState = async (peer, payload) => {
 	if (await virtualIpUtils.holdsVirtualIp()) {
 		return { status: 'failed', message: 'This node already holds the virtual IP.' };
 	}
 
-	const apps = (Array.isArray(payload?.apps) ? payload.apps : []).filter((app) => { return typeof app === 'string'; });
-	await DataService.setConfiguration(STATE_KEY, { from: peer.id, apps });
+	await DataService.setConfiguration(STATE_KEY, (Array.isArray(payload?.apps) ? { from: peer.id, apps: readAppNames(payload.apps) } : null));
 	return { status: 'ok' };
 };
 
 const resume = async () => {
-	const state = (await DataService.getConfiguration())[STATE_KEY];
-	if (!state) {
+	if (isHolder) {
+		return;
+	}
+
+	const configuration = await DataService.getConfiguration();
+	const apps = (configuration[STATE_KEY]?.apps ?? configuration[RUNNING_APPS_KEY]);
+	isHolder = true;
+	if (!apps) {
 		return;
 	}
 
 	await DataService.setConfiguration(STATE_KEY, null);
-	log.info(`Starting the ${state.apps.length} apps that ran before the switch-over.`);
+	await hostModule.getPlugin('replication').waitForPromotion();
 	const mountpoints = await datasetsUtils.readMountpoints();
-	await startApps(state.apps.filter((app) => { return mountpoints.some((dataset) => { return dataset.name === `${poolUtils.APPS_DATASET}/${app}`; }); }));
+	const available = apps.filter((app) => { return mountpoints.some((dataset) => { return dataset.name === `${poolUtils.APPS_DATASET}/${app}`; }); });
+	await DataService.setConfiguration(RUNNING_APPS_KEY, available);
+	log.info(`Starting the ${available.length} apps that ran before the switch-over.`);
+	await startApps(available);
+};
+
+const isShuttingDown = async () => {
+	const { stdout } = await execa('systemctl', ['is-system-running'], { reject: false });
+	return stdout.trim().toLowerCase() === 'stopping';
+};
+
+const trackRunningApps = async () => {
+	if (!isHolder || !await virtualIpUtils.holdsVirtualIp() || await isShuttingDown()) {
+		return;
+	}
+
+	const apps = (await readRunningApps()).sort();
+	const known = (await DataService.getConfiguration())[RUNNING_APPS_KEY];
+	if (JSON.stringify(apps) !== JSON.stringify(known) && await DataService.setConfiguration(RUNNING_APPS_KEY, apps)) {
+		hostModule.eventEmitter.emit('switchOver:apps:updated');
+	}
+};
+
+const scheduleTracking = () => {
+	if (runningAppsTimer) {
+		return;
+	}
+
+	runningAppsTimer = setTimeout(() => {
+		runningAppsTimer = null;
+		trackRunningApps().catch((error) => { log.warn('Could not read which apps are running:', error); });
+	}, RUNNING_APPS_SETTLE_MS);
+};
+
+const buildPayload = async () => {
+	const apps = (await DataService.getConfiguration())[RUNNING_APPS_KEY];
+	return (apps ? { apps } : null);
+};
+
+const receive = async (peer, payload) => {
+	if (!await DataService.setConfiguration(RUNNING_APPS_KEY, readAppNames(payload?.apps))) {
+		log.warn(`Could not keep which apps run on ${peer.name || peer.address}.`);
+		return { status: 'failed', message: 'The running apps could not be kept.' };
+	}
+
+	return { status: 'ok' };
+};
+
+const followVirtualIp = async () => {
+	const { virtualIp } = await DataService.getConfiguration();
+	if (virtualIp?.address && !await virtualIpUtils.holdsVirtualIp()) {
+		isHolder = false;
+	}
+};
+
+const isStandby = async () => {
+	const { virtualIp } = await DataService.getConfiguration();
+	const isHeldElsewhere = discovery.discover().some((node) => { return node.holdsVirtualIp && node.virtualIp === virtualIp?.address; });
+	return isHeldElsewhere && !await virtualIpUtils.holdsVirtualIp();
+};
+
+const stopStandbyApps = async () => {
+	if (isStoppingApps) {
+		return;
+	}
+
+	isStoppingApps = true;
+	try {
+		if (!await isStandby()) {
+			return;
+		}
+
+		const nodeApps = await datasetsUtils.readNodeApps();
+		if (!coreAppsUtils.getCoreApps().every((name) => { return nodeApps.includes(name); })) {
+			return;
+		}
+
+		for (const name of await readRunningApps()) {
+			if (!await isStandby()) {
+				return;
+			}
+
+			try {
+				await compose(name, ['stop']);
+				failingStops.delete(name);
+				log.info(`Stopped ${name}: another node holds the virtual IP and runs the apps.`);
+			} catch (error) {
+				if (!failingStops.has(name)) {
+					failingStops.add(name);
+					log.warn(`Could not stop ${name} on this node, which does not hold the virtual IP:`, error);
+				}
+			}
+		}
+	} catch (error) {
+		log.warn('Could not check which apps to stop on this node:', error);
+	} finally {
+		isStoppingApps = false;
+	}
 };
 
 const register = (module) => {
 	hostModule = module;
-	module.eventEmitter.on('cluster:settings:applied', () => {
-		resume().catch((error) => { log.error('Could not finish the switch-over:', error); });
-	});
+	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
+	module.eventEmitter
+		.on('host:network:virtualIp:updated', () => {
+			followVirtualIp();
+		})
+		.on('cluster:settings:applied', () => {
+			resume().catch((error) => { log.error('Could not finish the switch-over:', error); });
+		})
+		.on('app:containers:fetched', () => {
+			scheduleTracking();
+		})
+		.on('host:discovery:updated', () => {
+			stopStandbyApps();
+		});
 };
 
 export default {
 	name: 'switch_over',
 	register,
 	prepare,
-	receiveState
+	receiveState,
+	buildPayload,
+	receive,
+	pollers: [
+		{ run: stopStandbyApps, interval: STANDBY_CHECK_INTERVAL_MS, keepAlive: true }
+	]
 };

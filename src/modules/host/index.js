@@ -5,9 +5,10 @@ import si from 'systeminformation';
 import camelcaseKeys from 'camelcase-keys';
 import pkg from '../../../package.json' with { type: 'json' };
 import BaseModule from '../base.js';
+import DataService from '../../database/data_service.js';
 import * as setupStateUtils from '../../utils/setup_state.js';
 import * as networkUtils from '../../utils/network.js';
-import * as virtualIp from './virtual_ip.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host');
@@ -100,6 +101,10 @@ class HostModule extends BaseModule {
 				this.eventEmitter.emit('host:network:interfaces:loaded');
 			})
 			.on('host:network:virtualIp:updated', async () => {
+				await this.#loadVirtualIp();
+				this.emitState('system');
+			})
+			.on('host:network:virtualIp:holder:updated', async () => {
 				await this.#loadVirtualIp();
 				this.emitState('system');
 			});
@@ -597,10 +602,11 @@ class HostModule extends BaseModule {
 
 	async #loadVirtualIp() {
 		try {
-			const configuration = await virtualIp.readConfiguration();
-			const holding = (configuration?.address ? await virtualIp.isEnabled() : false);
+			const configuration = await virtualIpUtils.readConfiguration();
+			const holding = (configuration?.address ? await virtualIpUtils.isEnabled() : false);
+			const { virtualIpHolder } = await DataService.getConfiguration();
 			this.mergeState('system', {
-				virtualIp: (configuration?.address ? { ...configuration, holding } : null)
+				virtualIp: (configuration?.address ? { ...configuration, holding, lastHolderId: (virtualIpHolder ?? null) } : null)
 			});
 		} catch (error) {
 			log.error('Error reading the virtual IP configuration:', error);

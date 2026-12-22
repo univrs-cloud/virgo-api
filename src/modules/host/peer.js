@@ -12,13 +12,14 @@ import DataService from '../../database/data_service.js';
 import * as nodeDatabase from '../../database/node.js';
 import * as socket from '../../socket.js';
 import * as discovery from './discovery.js';
+import docker from '../../utils/docker_client.js';
 import * as networkUtils from '../../utils/network.js';
 import * as nodeIdUtils from '../../utils/node_id.js';
-import docker from '../../utils/docker_client.js';
 import * as poolUtils from '../../utils/pool.js';
+import * as externalPeersUtils from '../../utils/external_peers.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
-import { createLog } from '../../utils/log.js';
 import * as setupStateUtils from '../../utils/setup_state.js';
+import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:peer');
 
@@ -49,6 +50,7 @@ const PAIRING_JAIL = 'virgo-pairing';
 let hostModule = null;
 let clock = null;
 let clockQueue = Promise.resolve();
+let storesQueue = Promise.resolve();
 let reconciling = false;
 let reconcileAgain = false;
 const reconciled = new Set();
@@ -424,12 +426,136 @@ const publishExternalPeers = async () => {
 	hostModule?.eventEmitter.emit('host:peers:external:updated', peers.map((peer) => { return peer.id; }));
 };
 
-const saveExternalPeer = async ({ id, name, address, key, role, linkedBy = null }) => {
+const saveExternalPeer = async ({ id, name, address, key, role, linkedBy = null, storeId }) => {
 	const peers = await readExternalPeers();
-	const peer = { id, name, address, key, role, linkedBy, pairedAt: new Date().toISOString() };
+	const peer = { id, name, address, key, role, linkedBy, storeId, pairedAt: new Date().toISOString() };
 	await DataService.setConfiguration('externalPeers', [...peers.filter((entry) => { return entry.id !== id; }), peer]);
 	log.info(`Saved external node ${name || address} (${id}) at ${address}, it is the ${role}.`);
 	await publishExternalPeers();
+};
+
+const newStoreId = () => {
+	return crypto.randomBytes(8).toString('hex');
+};
+
+const withStores = (task) => {
+	const run = storesQueue.then(task);
+	storesQueue = run.catch(() => {});
+	return run;
+};
+
+const readStoreWriter = async (storeId) => {
+	return (await DataService.getConfiguration()).storeWriters?.[storeId] ?? storeId;
+};
+
+const saveStoreWriter = async (storeId, nodeId) => {
+	const { storeWriters } = await DataService.getConfiguration();
+	if (!await DataService.setConfiguration('storeWriters', { ...storeWriters, [storeId]: nodeId })) {
+		throw new Error('Could not store which node a backup belongs to.');
+	}
+};
+
+const createStore = async (nodeId) => {
+	const storeId = newStoreId();
+	await saveStoreWriter(storeId, nodeId);
+	return storeId;
+};
+
+const chooseStoreId = (nodeId) => {
+	return withStores(async () => {
+		const isTaken = (await readExternalPeers()).some((peer) => { return peer.role === 'source' && peer.id !== nodeId && externalPeersUtils.storeIdOf(peer) === nodeId; });
+		return (isTaken ? createStore(nodeId) : nodeId);
+	});
+};
+
+const changeStore = async (nodeId) => {
+	const storeId = await createStore(nodeId);
+	const peers = await readExternalPeers();
+	if (!await DataService.setConfiguration('externalPeers', peers.map((entry) => { return (entry.id === nodeId ? { ...entry, storeId } : entry); }))) {
+		throw new Error('Could not store where a backup is kept.');
+	}
+
+	await publishExternalPeers();
+	return findExternalPeer(nodeId);
+};
+
+const shareStore = async (storeId, memberIds) => {
+	const peers = await readExternalPeers();
+	const joining = peers.filter((peer) => { return peer.role === 'source' && memberIds.includes(peer.id) && externalPeersUtils.storeIdOf(peer) !== storeId; });
+	if (!joining.length) {
+		return;
+	}
+
+	if (!await DataService.setConfiguration('externalPeers', peers.map((peer) => { return (joining.includes(peer) ? { ...peer, storeId } : peer); }))) {
+		throw new Error('Could not store where a backup is kept.');
+	}
+
+	log.info(`${joining.map((peer) => { return peer.name || peer.address; }).join(', ')} joined a cluster that is already backed up here, so its data is kept with the cluster from now on.`);
+	await publishExternalPeers();
+};
+
+const claimStore = (nodeId, clusterIds) => {
+	return withStores(async () => {
+		const peer = await findExternalPeer(nodeId);
+		if (!peer) {
+			return null;
+		}
+
+		const storeId = externalPeersUtils.storeIdOf(peer);
+		const writer = await readStoreWriter(storeId);
+		const memberIds = (Array.isArray(clusterIds) ? clusterIds : []);
+		if (writer === nodeId || memberIds.includes(writer)) {
+			if (writer !== nodeId) {
+				await saveStoreWriter(storeId, nodeId);
+			}
+
+			await shareStore(storeId, memberIds);
+			return peer;
+		}
+
+		log.info(`${peer.name || peer.address} is not in a cluster with the node that last wrote to ${storeId}, so its data is kept separately from now on.`);
+		return changeStore(nodeId);
+	});
+};
+
+const assignStoreIds = async () => {
+	const peers = await readExternalPeers();
+	if (!peers.some((peer) => { return peer.role === 'source' && !peer.storeId; })) {
+		return;
+	}
+
+	const findStoreId = (nodeId, visited = []) => {
+		const peer = peers.find((entry) => { return entry.id === nodeId; });
+		if (peer?.storeId) {
+			return peer.storeId;
+		}
+
+		return (peer?.linkedBy && !visited.includes(peer.linkedBy) ? findStoreId(peer.linkedBy, [...visited, nodeId]) : nodeId);
+	};
+	await DataService.setConfiguration('externalPeers', peers.map((peer) => { return (peer.role === 'source' ? { ...peer, storeId: findStoreId(peer.id) } : peer); }));
+};
+
+const moveToOwnStore = (nodeId) => {
+	return withStores(async () => {
+		const peers = await readExternalPeers();
+		const peer = peers.find((entry) => { return entry.id === nodeId; });
+		const isShared = peers.some((entry) => { return peer && entry.role === 'source' && entry.id !== nodeId && externalPeersUtils.storeIdOf(entry) === externalPeersUtils.storeIdOf(peer); });
+		if (!isShared) {
+			return;
+		}
+
+		await changeStore(nodeId);
+		log.info(`${peer.name || peer.address} left its cluster, so its data is kept separately from now on.`);
+	});
+};
+
+const inheritStore = (heir, forgottenId) => {
+	return withStores(async () => {
+		const storeId = externalPeersUtils.storeIdOf(heir);
+		if (await readStoreWriter(storeId) === forgottenId) {
+			await saveStoreWriter(storeId, heir.id);
+		}
+	});
 };
 
 const forgetExternalPeer = async (nodeId) => {
@@ -446,7 +572,33 @@ const publishRequests = () => {
 	hostModule?.emitChanged('host:peer:requests', requests, { audience: 'admin' });
 };
 
+const readUnreleased = async () => {
+	return (await DataService.getConfiguration()).unreleasedPeers || [];
+};
+
+const changeUnreleased = (change) => {
+	return withStores(async () => {
+		const unreleased = await readUnreleased();
+		const changed = change(unreleased);
+		if (JSON.stringify(changed) !== JSON.stringify(unreleased) && !await DataService.setConfiguration('unreleasedPeers', changed)) {
+			throw new Error('Could not store which external nodes still have to be told about a removed node.');
+		}
+	});
+};
+
+const readClusterIds = async (externalId) => {
+	const unreleased = (await readUnreleased()).filter((entry) => { return entry.externalId === externalId; });
+	return [...(await readConfiguration()), ...unreleased].map((entry) => { return entry.id; });
+};
+
 const forgetPeer = async (nodeId) => {
+	if (await virtualIpUtils.holdsVirtualIp()) {
+		const recipients = await readRecipients();
+		await changeUnreleased((unreleased) => {
+			return [...unreleased.filter((entry) => { return entry.id !== nodeId; }), ...recipients.map((external) => { return { externalId: external.id, id: nodeId }; })];
+		});
+	}
+
 	const peers = await readConfiguration();
 	const peer = peers.find((entry) => { return entry.id === nodeId; });
 	await DataService.setConfiguration('peers', peers.filter((entry) => { return entry.id !== nodeId; }));
@@ -454,19 +606,34 @@ const forgetPeer = async (nodeId) => {
 	await pruneRemovals();
 	await publishPeers();
 	hostModule?.eventEmitter.emit('host:peer:updated');
-	releaseExternals(peer || { id: nodeId }).catch((error) => {
+	releaseExternals().catch((error) => {
 		log.warn(`Could not update the external nodes after forgetting ${peer?.name || peer?.address || nodeId}:`, error);
 	});
 };
 
-const releaseExternals = async (forgotten) => {
-	const recipients = await readRecipients();
-	const results = await Promise.allSettled(recipients.map((external) => { return call(external.id, 'external:forget', { id: forgotten.id }); }));
-	results.forEach((result, index) => {
-		if (result.status === 'rejected') {
-			log.warn(`Could not tell ${recipients[index].name || recipients[index].address} that ${forgotten.name || forgotten.address || forgotten.id} left the cluster:`, result.reason);
+const releaseUnreleased = async () => {
+	const recipientIds = (await readRecipients()).map((external) => { return external.id; });
+	const unreleased = (await readUnreleased()).filter((entry) => { return !unreachableExternalPeers.has(entry.externalId); });
+	const results = await Promise.allSettled(unreleased.map(async (entry) => {
+		if (recipientIds.includes(entry.externalId)) {
+			await call(entry.externalId, 'external:forget', { id: entry.id });
 		}
+	}));
+	const released = unreleased.filter((entry, index) => { return results[index].status === 'fulfilled'; });
+	await changeUnreleased((current) => {
+		return current.filter((entry) => { return !released.some((item) => { return item.externalId === entry.externalId && item.id === entry.id; }); });
 	});
+	return results.filter((result) => { return result.status === 'rejected'; });
+};
+
+const releaseExternals = async () => {
+	if (await virtualIpUtils.holdsVirtualIp()) {
+		for (const result of await releaseUnreleased()) {
+			log.warn('Could not tell an external node that a node left the cluster; trying again later:', result.reason);
+		}
+
+		return;
+	}
 
 	if ((await readConfiguration()).length) {
 		return;
@@ -486,6 +653,7 @@ const savePeer = async ({ id, name, address, key, pairedLast }, receivedClock) =
 	await DataService.setConfiguration('peers', [...peers.filter((entry) => { return entry.id !== id; }), peer]);
 	log.info(`Saved adopted node ${name || address} (${id}) at ${address}.`);
 	await clearRemoval(id);
+	await changeUnreleased((unreleased) => { return unreleased.filter((entry) => { return entry.id !== id; }); });
 	await publishPeers();
 	hostModule?.eventEmitter.emit('host:peer:updated');
 	await retireGhosts(peer);
@@ -843,7 +1011,7 @@ const attachNamespace = () => {
 			}
 
 			const name = (networkUtils.DNS_LABEL_PATTERN.test(String(node.name || '')) ? node.name : node.address);
-			await saveExternalPeer({ id: node.id, name, address: node.address, key: payload.key, role: (connection.identity.external ? 'source' : 'recipient'), linkedBy: sender.id });
+			await saveExternalPeer({ id: node.id, name, address: node.address, key: payload.key, role: (connection.identity.external ? 'source' : 'recipient'), linkedBy: sender.id, ...(connection.identity.external ? { storeId: externalPeersUtils.storeIdOf(sender) } : {}) });
 			respond({ status: 'ok', clock: await loadClock() });
 		});
 		handle('external:forget', async (payload, respond) => {
@@ -855,8 +1023,20 @@ const attachNamespace = () => {
 			}
 
 			const linked = await findExternalPeer(payload?.id);
-			if (linked?.linkedBy && connection.identity.external) {
-				await forgetExternalPeer(linked.id);
+			try {
+				if (linked?.linkedBy && connection.identity.external) {
+					await forgetExternalPeer(linked.id);
+				} else if (linked?.role === 'source' && connection.identity.external && linked.id !== sender.id) {
+					await moveToOwnStore(linked.id);
+				}
+
+				if (connection.identity.external && nodeIdUtils.isNodeId(payload?.id)) {
+					await inheritStore(sender, payload.id);
+				}
+			} catch (error) {
+				log.warn(`Could not separate the data of ${linked?.name || payload?.id} from ${sender.name || sender.address}:`, error);
+				respond({ status: 'failed', message: 'Could not separate the backups.' });
+				return;
 			}
 
 			respond({ status: 'ok', clock: await loadClock() });
@@ -919,7 +1099,16 @@ const attachNamespace = () => {
 				return;
 			}
 
-			const answer = (await hostModule?.getPlugin('replication')?.pull(sender, connection.identity.external, payload)) || { status: 'failed', message: 'Could not start the replication.' };
+			const source = (connection.identity.external ? await claimStore(sender.id, payload?.clusterIds).catch((error) => {
+				log.warn(`Could not prepare where the data of ${sender.name || sender.address} is kept:`, error);
+				return null;
+			}) : sender);
+			if (!source) {
+				respond({ status: 'failed', message: 'Could not start the replication.' });
+				return;
+			}
+
+			const answer = (await hostModule?.getPlugin('replication')?.pull(source, connection.identity.external, payload)) || { status: 'failed', message: 'Could not start the replication.' };
 			respond({ ...answer, clock: await loadClock() });
 		});
 		handle('replication:held', async (payload, respond) => {
@@ -1376,7 +1565,7 @@ const acceptRequest = async (job, module) => {
 	const request = findRequest(job.data.config?.requestId);
 	await reportProgress(job, module, `Accepting ${request.name}...`);
 	const key = crypto.randomBytes(KEY_BYTES).toString('hex');
-	await saveExternalPeer({ id: request.nodeId, name: request.name, address: request.address, key, role: 'source' });
+	await saveExternalPeer({ id: request.nodeId, name: request.name, address: request.address, key, role: 'source', storeId: await chooseStoreId(request.nodeId) });
 	if (!request.settle({ result: 'accept', key })) {
 		await forgetExternalPeer(request.nodeId);
 		throw new Error(`${request.name} stopped waiting for an answer.`);
@@ -1611,6 +1800,10 @@ const reconcileExternalPeers = async () => {
 			await forgetExternalPeer(peer.id);
 		}
 	}
+
+	if (await virtualIpUtils.holdsVirtualIp()) {
+		await releaseUnreleased();
+	}
 };
 
 const scheduleReconcile = async () => {
@@ -1632,6 +1825,45 @@ const scheduleReconcile = async () => {
 	} finally {
 		reconciling = false;
 	}
+};
+
+const removeFromCluster = async (peer) => {
+	const removedClock = await removePeer(peer.id);
+	const others = await readConfiguration();
+	const results = await Promise.allSettled(others.map((other) => { return call(other.id, 'peer:forget', { id: peer.id, removedClock }); }));
+	const told = [];
+	for (const [index, result] of results.entries()) {
+		if (result.status === 'fulfilled') {
+			await confirmRemovals(others[index].id, [peer.id]);
+			told.push(others[index].id);
+		} else {
+			log.warn(`Could not tell ${others[index].name || others[index].address} that ${peer.name || peer.address} was removed:`, result.reason);
+		}
+	}
+
+	if (told.length > 1) {
+		const confirmations = await Promise.allSettled(told.map((id) => { return call(id, 'peer:forget', { id: peer.id, removedClock, confirmedBy: told }); }));
+		confirmations.filter((result) => { return result.status === 'rejected'; }).forEach((result) => {
+			log.warn(`Could not confirm the removal of ${peer.name || peer.address}:`, result.reason);
+		});
+	}
+};
+
+const removeUnreachable = async (nodeId) => {
+	const peer = await findPeer(nodeId);
+	if (!peer) {
+		return null;
+	}
+
+	const address = await resolveAddress(peer);
+	if (address && (await askStillAdopted(address, await nodeIdUtils.getNodeId())).isReachable) {
+		log.info(`${peer.name || peer.address} still answers, so it stays in the cluster.`);
+		return null;
+	}
+
+	log.info(`${peer.name || peer.address} held the virtual IP and does not answer; removing it from the cluster.`);
+	await removeFromCluster(peer);
+	return peer;
 };
 
 /** One-sided by design: the node being removed is usually the one that has died. The virtual IP is
@@ -1658,6 +1890,11 @@ const remove = async (job, module) => {
 		throw new Error(`${seen?.name || seen?.address || config.peerId} is not adopted.`);
 	}
 
+	const { virtualIp } = await DataService.getConfiguration();
+	if (virtualIp?.address && !await networkUtils.holdsAddress(virtualIp.address) && await networkUtils.isAddressInUse(virtualIp.address) !== true) {
+		throw new Error(`No node holds the virtual IP. Take it over first, then remove ${peer.name || peer.address}.`);
+	}
+
 	await reportProgress(job, module, `Removing ${peer.name || peer.address}...`);
 	// Best effort: a node that has died still has to be removable, so failing to reach it is not a
 	// reason to leave it adopted here. When it does answer, both sides forget each other.
@@ -1667,26 +1904,7 @@ const remove = async (job, module) => {
 		log.warn(`Could not tell ${peer.name || peer.address} it was removed:`, error);
 	}
 
-	const removedClock = await removePeer(peer.id);
-	const others = await readConfiguration();
-	const results = await Promise.allSettled(others.map((other) => { return call(other.id, 'peer:forget', { id: peer.id, removedClock }); }));
-	const told = [];
-	for (const [index, result] of results.entries()) {
-		if (result.status === 'fulfilled') {
-			await confirmRemovals(others[index].id, [peer.id]);
-			told.push(others[index].id);
-		} else {
-			log.warn(`Could not tell ${others[index].name || others[index].address} that ${peer.name || peer.address} was removed:`, result.reason);
-		}
-	}
-
-	if (told.length > 1) {
-		const confirmations = await Promise.allSettled(told.map((id) => { return call(id, 'peer:forget', { id: peer.id, removedClock, confirmedBy: told }); }));
-		confirmations.filter((result) => { return result.status === 'rejected'; }).forEach((result) => {
-			log.warn(`Could not confirm the removal of ${peer.name || peer.address}:`, result.reason);
-		});
-	}
-
+	await removeFromCluster(peer);
 	return `${peer.name || peer.address} removed.`;
 };
 
@@ -1718,7 +1936,7 @@ const register = (module) => {
 	hostModule = module;
 	attachNamespace();
 	publishPeers();
-	publishExternalPeers();
+	assignStoreIds().then(publishExternalPeers);
 	publishRequests();
 	module.eventEmitter.on('host:discovery:updated', () => {
 		scheduleReconcile();
@@ -1747,6 +1965,9 @@ export default {
 	call,
 	broadcast,
 	findHolder,
+	claimStore,
+	readClusterIds,
+	removeUnreachable,
 	commands: {
 		'host:peer:remove': { job: 'host:peer:remove' },
 		'host:peer:adopt': { job: 'host:peer:adopt' },

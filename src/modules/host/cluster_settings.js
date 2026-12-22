@@ -8,6 +8,7 @@ import * as sanoidUtils from '../../utils/sanoid.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import * as datasetsUtils from '../../utils/datasets.js';
 import * as poolUtils from '../../utils/pool.js';
+import * as externalPeersUtils from '../../utils/external_peers.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:cluster_settings');
@@ -156,23 +157,23 @@ const receive = async (peer, payload) => {
 };
 
 const keep = async (peer, payload) => {
-	const answer = await store(peer, path.join(poolUtils.REPLICAS_SETTINGS_DIR, peer.id), payload, () => {});
+	const answer = await store(peer, path.join(poolUtils.REPLICAS_SETTINGS_DIR, externalPeersUtils.storeIdOf(peer)), payload, () => {});
 	if (answer.status === 'ok') {
-		await applyPruning(peer.id);
+		await applyPruning(externalPeersUtils.storeIdOf(peer));
 	}
 
 	return answer;
 };
 
-const applyPruning = async (sourceId) => {
+const applyPruning = async (storeId) => {
 	let settings = null;
 	try {
-		settings = readIncoming(JSON.parse(await fs.readFile(path.join(poolUtils.REPLICAS_SETTINGS_DIR, sourceId, SETTINGS_FILE), 'utf8')));
+		settings = readIncoming(JSON.parse(await fs.readFile(path.join(poolUtils.REPLICAS_SETTINGS_DIR, storeId, SETTINGS_FILE), 'utf8')));
 	} catch (error) {
 		return;
 	}
 
-	const parent = `${poolUtils.REPLICAS_DATASET}/${sourceId}`;
+	const parent = `${poolUtils.REPLICAS_DATASET}/${storeId}`;
 	const { exitCode, stdout: zfsList } = await execa('zfs', ['list', '-j', '-r', '-o', 'name', parent], { reject: false });
 	const existing = (exitCode === 0 ? Object.keys(JSON.parse(zfsList || '{}')?.datasets || {}) : []);
 	for (const policy of settings.policies) {
@@ -190,9 +191,9 @@ const applyPruning = async (sourceId) => {
 };
 
 const applyAllPruning = async () => {
-	const sources = await fs.readdir(poolUtils.REPLICAS_SETTINGS_DIR, { withFileTypes: true }).catch(() => { return []; });
-	for (const source of sources.filter((entry) => { return entry.isDirectory(); })) {
-		await applyPruning(source.name);
+	const stores = await fs.readdir(poolUtils.REPLICAS_SETTINGS_DIR, { withFileTypes: true }).catch(() => { return []; });
+	for (const store of stores.filter((entry) => { return entry.isDirectory(); })) {
+		await applyPruning(store.name);
 	}
 };
 

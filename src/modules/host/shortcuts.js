@@ -4,6 +4,7 @@ import DataService from '../../database/data_service.js';
 import * as traefikConfigUtils from '../../utils/traefik_config.js';
 import * as shortcutsUtils from '../../utils/shortcuts.js';
 import * as poolUtils from '../../utils/pool.js';
+import * as externalPeersUtils from '../../utils/external_peers.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:shortcuts');
@@ -136,7 +137,7 @@ const receive = async (peer, payload) => {
 };
 
 const keep = async (peer, payload) => {
-	const directory = path.join(poolUtils.REPLICAS_SETTINGS_DIR, peer.id);
+	const directory = path.join(poolUtils.REPLICAS_SETTINGS_DIR, externalPeersUtils.storeIdOf(peer));
 	const iconsDirectory = path.join(directory, 'shortcuts');
 	const shortcuts = readIncoming(payload);
 	try {

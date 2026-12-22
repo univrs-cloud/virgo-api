@@ -2,15 +2,13 @@ import fs from 'fs/promises';
 import { execa } from 'execa';
 import validator from 'validator';
 import DataService from '../../database/data_service.js';
-import * as nodeDatabase from '../../database/node.js';
+import * as discovery from './discovery.js';
 import * as networkUtils from '../../utils/network.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
-import * as discovery from './discovery.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:virtual_ip');
 
-const ENVIRONMENT_FILE = '/etc/default/virgo-virtual-ip';
 const HANDOVER_TIMEOUT_MS = 15000;
 const HANDOVER_INTERVAL_MS = 500;
 const RETRY_INTERVAL_MS = 30000;
@@ -24,39 +22,10 @@ const isSameSubnet = (first, second, prefixLength) => {
 	return ((toInteger(first) & mask) >>> 0) === ((toInteger(second) & mask) >>> 0);
 };
 
-const readEnvironmentFile = async () => {
-	try {
-		const contents = await fs.readFile(ENVIRONMENT_FILE, 'utf8');
-		const values = Object.fromEntries(contents.split('\n').filter(Boolean).map((line) => {
-			const [key, ...rest] = line.split('=');
-			return [key.trim(), rest.join('=').trim()];
-		}));
-		if (!values.VIRTUAL_IP_ADDR) {
-			return null;
-		}
-
-		return {
-			address: values.VIRTUAL_IP_ADDR,
-			netmask: (values.VIRTUAL_IP_CIDR || '').split('/')[1] || '',
-			device: values.VIRTUAL_IP_DEV || networkUtils.BOND_NAME
-		};
-	} catch (error) {
-		return null;
-	}
-};
-
 const removeEnvironmentFile = async () => {
 	try {
-		await fs.unlink(ENVIRONMENT_FILE);
+		await fs.unlink(virtualIpUtils.ENVIRONMENT_FILE);
 	} catch (error) {}
-};
-
-const readConfiguration = async () => {
-	if (!await nodeDatabase.ensureOpen()) {
-		return await readEnvironmentFile();
-	}
-
-	return (await DataService.getConfiguration()).virtualIp || null;
 };
 
 const adoptEnvironmentConfiguration = async () => {
@@ -64,7 +33,7 @@ const adoptEnvironmentConfiguration = async () => {
 		return;
 	}
 
-	const configured = await readEnvironmentFile();
+	const configured = await virtualIpUtils.readEnvironmentFile();
 	if (!configured) {
 		return;
 	}
@@ -72,18 +41,9 @@ const adoptEnvironmentConfiguration = async () => {
 	await DataService.setConfiguration('virtualIp', configured);
 };
 
-const isEnabled = async () => {
-	try {
-		const { stdout } = await execa('systemctl', ['is-enabled', virtualIpUtils.VIRTUAL_IP_UNIT]);
-		return stdout.trim() === 'enabled';
-	} catch (error) {
-		return false;
-	}
-};
-
 const writeEnvironmentFile = async ({ address, netmask, device }) => {
 	const contents = `VIRTUAL_IP_ADDR=${address}\nVIRTUAL_IP_CIDR=${address}/${netmask}\nVIRTUAL_IP_DEV=${device}\n`;
-	await fs.writeFile(ENVIRONMENT_FILE, contents, 'utf8');
+	await fs.writeFile(virtualIpUtils.ENVIRONMENT_FILE, contents, 'utf8');
 };
 
 /** The virtual IP must never move on its own, so claiming is the only operation that probes: if
@@ -144,7 +104,7 @@ const validate = (virtualIp, config) => {
  * standby has the address in its configuration precisely so it can take over later, so treating that
  * as ownership would let the node that must not touch the address be the one allowed to. */
 const assertClaimable = async () => {
-	const configured = await readConfiguration();
+	const configured = await virtualIpUtils.readConfiguration();
 	if (configured?.address && await networkUtils.holdsAddress(configured.address)) {
 		return;
 	}
@@ -191,7 +151,7 @@ const apply = async (virtualIp, config, module) => {
 
 	const device = await networkUtils.getDefaultInterfaceName() || networkUtils.BOND_NAME;
 	if (!virtualIp) {
-		if (await readConfiguration()) {
+		if (await virtualIpUtils.readConfiguration()) {
 			await standDown();
 			await removeEnvironmentFile();
 			await DataService.setConfiguration('virtualIp', null);
@@ -247,7 +207,7 @@ const storeConfiguration = async (received, module) => {
 /** Adoption tells this node which address the pair shares. It never overwrites, because a node that
  * already has one is either the holder or a standby that was told by the holder. */
 const adoptConfiguration = async (received, module) => {
-	if (await readConfiguration()) {
+	if (await virtualIpUtils.readConfiguration()) {
 		return;
 	}
 
@@ -262,7 +222,7 @@ const adoptConfiguration = async (received, module) => {
  * value is dropped rather than rewritten, which is also what stops two nodes echoing a clear at each
  * other forever. */
 const receiveConfiguration = async (received, module) => {
-	const current = await readConfiguration();
+	const current = await virtualIpUtils.readConfiguration();
 	if (current?.address && await networkUtils.holdsAddress(current.address)) {
 		return;
 	}
@@ -278,7 +238,7 @@ const receiveConfiguration = async (received, module) => {
  * off must not make configuring a virtual IP fail. Peers missed here are caught when they next appear
  * on the network and reconcile. */
 const propagate = async (module) => {
-	const configuration = await readConfiguration();
+	const configuration = await virtualIpUtils.readConfiguration();
 	if (configuration?.address && !await networkUtils.holdsAddress(configuration.address)) {
 		return;
 	}
@@ -289,7 +249,7 @@ const propagate = async (module) => {
 };
 
 const promote = async (job, module) => {
-	const configuration = await readConfiguration();
+	const configuration = await virtualIpUtils.readConfiguration();
 	if (!configuration?.address) {
 		throw new Error(`No virtual IP is configured on this node.`);
 	}
@@ -300,9 +260,21 @@ const promote = async (job, module) => {
 
 	const peer = module.getPlugin('peer');
 	const holder = await peer?.findHolder(configuration.address);
+	const holderId = (holder?.id ?? (await DataService.getConfiguration()).virtualIpHolder);
+	let hasReleased = false;
 	if (holder) {
 		await module.updateJobProgress(job, `Asking ${holder.name || holder.address} to release ${configuration.address}...`);
-		await peer?.call(holder.id, 'virtualIp:release');
+		try {
+			await peer?.call(holder.id, 'virtualIp:release');
+			hasReleased = true;
+		} catch (error) {
+			if (await networkUtils.isAddressInUse(configuration.address) !== false) {
+				throw error;
+			}
+
+			log.warn(`${holder.name || holder.address} does not answer and no longer holds ${configuration.address}; taking it over:`, error);
+		}
+
 		if (!await waitForRelease(configuration.address)) {
 			throw new Error(`${holder.name || holder.address} did not release ${configuration.address}.`);
 		}
@@ -312,7 +284,18 @@ const promote = async (job, module) => {
 	await writeEnvironmentFile(configuration);
 	await claim(configuration.address);
 	module.eventEmitter.emit('host:network:virtualIp:updated');
-	return `${configuration.address} is now held by this node.`;
+	if (!holderId || hasReleased) {
+		return `${configuration.address} is now held by this node.`;
+	}
+
+	await module.updateJobProgress(job, 'Checking the node that held the virtual IP before...');
+	try {
+		const removed = await peer?.removeUnreachable(holderId);
+		return `${configuration.address} is now held by this node.${(removed ? ` ${removed.name || removed.address} did not answer and was removed from the cluster.` : '')}`;
+	} catch (error) {
+		log.warn('Could not remove the node that held the virtual IP before:', error);
+		return `${configuration.address} is now held by this node, but the node that held it before could not be removed. Remove it from the dashboard.`;
+	}
 };
 
 /** The mirror of taking over, and deliberately not a local release: letting go first would leave the
@@ -321,7 +304,7 @@ const promote = async (job, module) => {
  * reached leaves the address exactly where it was. */
 const handover = async (job, module) => {
 	const { config } = job.data;
-	const configuration = await readConfiguration();
+	const configuration = await virtualIpUtils.readConfiguration();
 	if (!configuration?.address) {
 		throw new Error(`No virtual IP is configured on this node.`);
 	}
@@ -344,7 +327,7 @@ const handover = async (job, module) => {
 };
 
 const release = async (job, module) => {
-	const configuration = await readConfiguration();
+	const configuration = await virtualIpUtils.readConfiguration();
 	if (!configuration?.address) {
 		throw new Error(`No virtual IP is configured on this node.`);
 	}
@@ -358,8 +341,8 @@ const release = async (job, module) => {
 /** Bringing bond0 up flushes its addresses, so a network change silently drops the virtual IP unless
  * the unit is restarted behind it. keepalived did this by itself; this is the replacement. */
 const reassert = async (module) => {
-	const configuration = await readConfiguration();
-	if (!configuration?.address || !await isEnabled()) {
+	const configuration = await virtualIpUtils.readConfiguration();
+	if (!configuration?.address || !await virtualIpUtils.isEnabled()) {
 		return;
 	}
 
@@ -375,7 +358,7 @@ const reassert = async (module) => {
  * may not carry traffic when ExecStartPost runs. Re-announcing once virgo-api is up leaves the
  * router's ARP cache correct either way. */
 const announce = async () => {
-	const configuration = await readConfiguration();
+	const configuration = await virtualIpUtils.readConfiguration();
 	if (!configuration?.address || !await networkUtils.holdsAddress(configuration.address)) {
 		return;
 	}
@@ -389,11 +372,11 @@ const announce = async () => {
 
 const retryClaim = async (module) => {
 	const { stdout } = await execa('systemctl', ['is-active', virtualIpUtils.VIRTUAL_IP_UNIT], { reject: false });
-	if (stdout.trim().toLowerCase() !== 'failed' || !await isEnabled()) {
+	if (stdout.trim().toLowerCase() !== 'failed' || !await virtualIpUtils.isEnabled()) {
 		return;
 	}
 
-	const configuration = await readConfiguration();
+	const configuration = await virtualIpUtils.readConfiguration();
 	if (!configuration?.address) {
 		return;
 	}
@@ -405,7 +388,26 @@ const retryClaim = async (module) => {
 	}
 };
 
+const rememberHolder = async (module) => {
+	const { virtualIp, virtualIpHolder } = await DataService.getConfiguration();
+	if (!virtualIp?.address) {
+		return;
+	}
+
+	const holder = await module.getPlugin('peer')?.findHolder(virtualIp.address);
+	const holderId = (await networkUtils.holdsAddress(virtualIp.address) ? null : (holder?.id ?? virtualIpHolder ?? null));
+	if (holderId !== (virtualIpHolder ?? null) && await DataService.setConfiguration('virtualIpHolder', holderId)) {
+		module.eventEmitter.emit('host:network:virtualIp:holder:updated');
+	}
+};
+
 const register = (module) => {
+	for (const event of ['host:discovery:updated', 'host:peers:updated', 'host:network:virtualIp:updated']) {
+		module.eventEmitter.on(event, () => {
+			rememberHolder(module).catch((error) => { log.warn('Could not store which node holds the virtual IP:', error); });
+		});
+	}
+
 	announce();
 	setInterval(() => {
 		retryClaim(module).catch((error) => {
@@ -446,5 +448,3 @@ export default {
 		'host:network:virtualIp:release': release
 	}
 };
-
-export { readConfiguration, isEnabled };

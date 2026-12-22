@@ -7,6 +7,8 @@ import * as sanoidUtils from '../../utils/sanoid.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
 import * as datasetsUtils from '../../utils/datasets.js';
 import * as poolUtils from '../../utils/pool.js';
+import * as nodeIdUtils from '../../utils/node_id.js';
+import * as externalPeersUtils from '../../utils/external_peers.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('host:replication');
@@ -38,18 +40,21 @@ let isHolder = null;
 let isPromoting = false;
 let checking = false;
 let isFullCheckPending = false;
+let knownNodeIds = [];
+let receivedQueue = Promise.resolve();
+let forgetQueue = Promise.resolve();
+let following = Promise.resolve();
 const pendingCheckKeys = new Set();
 const urgentKeys = new Set();
-let receivedQueue = Promise.resolve();
 const smallTransfers = { limit: MAX_PARALLEL_SMALL_TRANSFERS, active: 0, waiting: [] };
 const bigTransfers = { limit: MAX_PARALLEL_BIG_TRANSFERS, active: 0, waiting: [] };
 const transfers = new Map();
+const failingTransfers = new Map();
 const pulling = new Map();
+const failingPulls = new Map();
 const newestSnapshots = new Map();
 const sentSummaries = new Map();
 const unreachableTargets = new Set();
-const failingTransfers = new Map();
-const failingPulls = new Map();
 
 const markReachable = (nodeId, name) => {
 	if (unreachableTargets.delete(nodeId)) {
@@ -99,8 +104,38 @@ const readNodes = async () => {
 	];
 };
 
+const readMembers = async () => {
+	const { replicationMembers, replicationTargets, replicationRemovedNodes } = await DataService.getConfiguration();
+	if (Array.isArray(replicationMembers)) {
+		return replicationMembers.filter((member) => { return !(replicationRemovedNodes || []).includes(member.nodeId); });
+	}
+
+	const targets = (replicationTargets || []);
+	const nodeId = await nodeIdUtils.getNodeId();
+	const datasets = [...new Set(targets.map((target) => { return target.dataset; }))];
+	return [
+		...targets,
+		...datasets.map((dataset) => {
+			return { dataset, nodeId, enabledAt: Math.min(...targets.filter((target) => { return target.dataset === dataset; }).map((target) => { return target.enabledAt; })) };
+		})
+	];
+};
+
+const saveMembers = async (members) => {
+	const isSaved = await DataService.setConfiguration('replicationMembers', members);
+	if (isSaved) {
+		hostModule.eventEmitter.emit('replication:members:updated');
+	}
+
+	return isSaved;
+};
+
 const readTargets = async () => {
-	return (await DataService.getConfiguration()).replicationTargets || [];
+	const members = await readMembers();
+	const nodeId = await nodeIdUtils.getNodeId();
+	const nodeIds = (await readNodes()).filter((node) => { return node.role !== 'source'; }).map((node) => { return node.id; });
+	const ownDatasets = members.filter((member) => { return member.nodeId === nodeId; }).map((member) => { return member.dataset; });
+	return members.filter((member) => { return member.nodeId !== nodeId && nodeIds.includes(member.nodeId) && ownDatasets.includes(member.dataset); });
 };
 
 const readRecords = async () => {
@@ -137,9 +172,15 @@ const destroySnapshots = async (dataset, snapshots) => {
 	return destroyed;
 };
 
-const outdatedSwitchOverSnapshots = (snapshots, records) => {
-	return snapshots.slice(0, -1).filter((snapshot) => {
-		return snapshot.name.startsWith(poolUtils.SWITCH_OVER_SNAPSHOT_PREFIX) && !records.some((record) => { return record.lastSnapshot === snapshot.name; });
+const outdatedSwitchOverSnapshots = (snapshots, records, targets) => {
+	const sharedIndexes = targets.map((target) => {
+		const record = records.find((entry) => { return entry.nodeId === target.nodeId; });
+		return snapshots.findIndex((snapshot) => { return snapshot.name === record?.lastSnapshot; });
+	});
+	return snapshots.slice(0, -1).filter((snapshot, index) => {
+		return snapshot.name.startsWith(poolUtils.SWITCH_OVER_SNAPSHOT_PREFIX)
+			&& !records.some((record) => { return record.lastSnapshot === snapshot.name; })
+			&& sharedIndexes.every((sharedIndex) => { return sharedIndex > index; });
 	});
 };
 
@@ -172,8 +213,9 @@ const readProperty = async (dataset, property) => {
 };
 
 const publish = async () => {
-	const targets = await readTargets();
-	const records = await readRecords();
+	const holdsVirtualIp = await virtualIpUtils.holdsVirtualIp();
+	const targets = (holdsVirtualIp ? await readTargets() : []);
+	const records = (holdsVirtualIp ? await readRecords() : []);
 	const replications = {};
 	const pairs = [
 		...targets.map((target) => { return { ...target, isEnabled: true }; }),
@@ -276,17 +318,39 @@ const receiveSummary = async (peer, isExternal, payload) => {
 	return { status: 'ok' };
 };
 
-const forgetRemovedNodes = async () => {
-	const { peers, externalPeers, replicationTargets, replicationRecords } = await DataService.getConfiguration();
+const forgetRemovedNodes = () => {
+	forgetQueue = forgetQueue.then(applyRemovedNodes).catch((error) => {
+		log.warn('Could not update replication after the nodes changed:', error);
+	});
+	return forgetQueue;
+};
+
+const applyRemovedNodes = async () => {
+	const { peers, externalPeers, replicationRecords, replicationRemovedNodes } = await DataService.getConfiguration();
+	if (knownNodeIds.length && !peers && !externalPeers) {
+		return;
+	}
+
 	const peerIds = [...(peers || []), ...(externalPeers || [])].map((node) => { return node.id; });
 	const nodeIds = [...(peers || []), ...(externalPeers || [])].filter((node) => { return node.role !== 'source'; }).map((node) => { return node.id; });
-	const targets = (replicationTargets || []);
+	const storedNodeIds = (replicationRemovedNodes || []);
+	const removedNodeIds = [...new Set([...storedNodeIds, ...knownNodeIds.filter((nodeId) => { return !nodeIds.includes(nodeId); })])];
+	const stillRemovedNodeIds = removedNodeIds.filter((nodeId) => { return !nodeIds.includes(nodeId); });
 	const records = (replicationRecords || []);
-	const keptTargets = targets.filter((target) => { return nodeIds.includes(target.nodeId); });
 	const keptRecords = records.filter((record) => { return nodeIds.includes(record.nodeId); });
-	if (keptTargets.length !== targets.length) {
-		await DataService.setConfiguration('replicationTargets', keptTargets);
+	if (removedNodeIds.length && await virtualIpUtils.holdsVirtualIp()) {
+		const storedMembers = ((await DataService.getConfiguration()).replicationMembers || await readMembers());
+		const keptMembers = storedMembers.filter((member) => { return !removedNodeIds.includes(member.nodeId); });
+		if (keptMembers.length !== storedMembers.length && !await saveMembers(keptMembers)) {
+			throw new Error('The replication settings could not be saved.');
+		}
 	}
+
+	if (JSON.stringify(stillRemovedNodeIds) !== JSON.stringify(storedNodeIds) && !await DataService.setConfiguration('replicationRemovedNodes', stillRemovedNodeIds)) {
+		throw new Error('The removed nodes could not be saved.');
+	}
+
+	knownNodeIds = nodeIds;
 
 	if (keptRecords.length !== records.length) {
 		await DataService.setConfiguration('replicationRecords', keptRecords);
@@ -341,7 +405,8 @@ const request = async (target, node, size = null) => {
 	transfers.set(key, { state: 'running', sent: 0, total: 0, lastAttemptAt: now, updatedAt: now });
 	await publish();
 	try {
-		const { isQueued } = await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset, isUrgent: urgentKeys.has(key), size });
+		const clusterIds = (node.isExternal ? await hostModule.getPlugin('peer').readClusterIds(node.id) : undefined);
+		const { isQueued } = await hostModule.getPlugin('peer').call(target.nodeId, 'replication:pull', { dataset: target.dataset, isUrgent: urgentKeys.has(key), size, clusterIds });
 		if (isQueued) {
 			transfers.set(key, { state: 'queued', lastAttemptAt: now, updatedAt: Date.now() });
 			await publish();
@@ -371,12 +436,17 @@ const check = async (targetKey = null) => {
 			const checkKeys = (isFullCheckPending ? null : [...pendingCheckKeys]);
 			isFullCheckPending = false;
 			pendingCheckKeys.clear();
+			if (!await virtualIpUtils.holdsVirtualIp()) {
+				transfers.clear();
+				await publish();
+				continue;
+			}
+
 			const targets = (await readTargets()).filter((target) => { return !checkKeys || checkKeys.includes(keyOf(target.dataset, target.nodeId)); });
 			const records = await readRecords();
 			const nodes = await readNodes();
 			const datasets = [...new Set(targets.map((target) => { return target.dataset; }))];
 			const policies = await sanoidUtils.getPolicies(datasets);
-			const holdsVirtualIp = await virtualIpUtils.holdsVirtualIp();
 			const newestSnapshotsOfDatasets = await readNewestSnapshots(datasets);
 			if (!newestSnapshotsOfDatasets) {
 				continue;
@@ -395,11 +465,6 @@ const check = async (targetKey = null) => {
 					if (now - transfer.updatedAt > SILENCE_LIMIT_MS) {
 						transfers.set(key, { state: 'failed', error: `${node.name || node.address} stopped answering.`, lastAttemptAt: transfer.lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
 					}
-					continue;
-				}
-
-				if (!node.isExternal && !holdsVirtualIp) {
-					transfers.delete(key);
 					continue;
 				}
 
@@ -453,9 +518,25 @@ const restoreRecord = async (dataset, node) => {
 	}
 };
 
+const changeMembers = async (dataset, nodeId, isEnabled) => {
+	const members = await readMembers();
+	const ownId = await nodeIdUtils.getNodeId();
+	const others = members.filter((member) => { return member.dataset !== dataset; });
+	const current = members.filter((member) => { return member.dataset === dataset; });
+	const own = current.find((member) => { return member.nodeId === ownId; });
+	const kept = (own ? current.filter((member) => { return ![ownId, nodeId].includes(member.nodeId); }) : []);
+	const enabledAt = Date.now();
+	const changed = (isEnabled ? [...kept, { dataset, nodeId, enabledAt }] : kept);
+	return [...others, ...(changed.length ? [(own ?? { dataset, nodeId: ownId, enabledAt }), ...changed] : [])];
+};
+
 const toggleReplication = async (job, module) => {
 	const { dataset, nodeId } = job.data.config;
 	const isEnabled = (job.data.config.isEnabled === true);
+	if (!await virtualIpUtils.holdsVirtualIp()) {
+		throw new Error('Replication can only be changed on the node holding the virtual IP.');
+	}
+
 	if (!isReplicableDataset(dataset) || (dataset.startsWith(`${poolUtils.APPS_DATASET}/`) && await datasetsUtils.isNodeApp(dataset.slice(poolUtils.APPS_DATASET.length + 1))) || await readProperty(dataset, poolUtils.REPLICA_PROPERTY) !== '-') {
 		throw new Error('This cannot be replicated.');
 	}
@@ -471,8 +552,7 @@ const toggleReplication = async (job, module) => {
 
 	const name = dataset.slice(dataset.lastIndexOf('/') + 1);
 	await module.updateJobProgress(job, `Turning ${(isEnabled ? 'on' : 'off')} replication of ${name} to ${node.name || node.address}...`);
-	const targets = (await readTargets()).filter((target) => { return keyOf(target.dataset, target.nodeId) !== keyOf(dataset, nodeId); });
-	if (!await DataService.setConfiguration('replicationTargets', (isEnabled ? [...targets, { dataset, nodeId, enabledAt: Date.now() }] : targets))) {
+	if (!await saveMembers(await changeMembers(dataset, nodeId, isEnabled))) {
 		throw new Error('The change could not be saved. Try again.');
 	}
 
@@ -547,7 +627,8 @@ const receiveStatus = async (peer, payload) => {
 	await publish();
 	if (state === 'succeeded') {
 		const records = (await readRecords()).filter((record) => { return record.dataset === dataset; });
-		const destroyedSnapshots = await destroySnapshots(dataset, outdatedSwitchOverSnapshots(await readSnapshots(dataset), records));
+		const targets = (await readTargets()).filter((target) => { return target.dataset === dataset; });
+		const destroyedSnapshots = await destroySnapshots(dataset, outdatedSwitchOverSnapshots(await readSnapshots(dataset), records, targets));
 		if (destroyedSnapshots.size) {
 			hostModule.eventEmitter.emit('host:storage:snapshots:fetch');
 		}
@@ -567,7 +648,11 @@ const report = async (peer, dataset, status) => {
 };
 
 const localDatasetOf = (peer, isExternal, dataset) => {
-	return (isExternal ? `${poolUtils.REPLICAS_DATASET}/${peer.id}/${dataset.slice(poolUtils.POOL_NAME.length + 1)}` : dataset);
+	return (isExternal ? `${poolUtils.REPLICAS_DATASET}/${externalPeersUtils.storeIdOf(peer)}/${dataset.slice(poolUtils.POOL_NAME.length + 1)}` : dataset);
+};
+
+const ownerIdOf = (peer, isExternal) => {
+	return (isExternal ? externalPeersUtils.storeIdOf(peer) : peer.id);
 };
 
 const transfer = async (peer, isExternal, dataset, running) => {
@@ -589,13 +674,17 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			return;
 		}
 
+		if (running.isStopped) {
+			return;
+		}
+
 		const subprocess = execa('syncoid', [
 			'--no-sync-snap',
 			'--no-privilege-elevation',
 			`--sshconfig=${SSH_CONFIG_PATH}`,
 			'--pv-options=-n -b',
 			'--sendoptions=p',
-			`--recvoptions=${[...(isExternal ? ['u', 'o canmount=noauto'] : []), `o ${poolUtils.REPLICA_PROPERTY}=${peer.id}`].join(' ')}`,
+			`--recvoptions=${[...(isExternal ? ['u', 'o canmount=noauto'] : []), `o ${poolUtils.REPLICA_PROPERTY}=${ownerIdOf(peer, isExternal)}`].join(' ')}`,
 			`${peer.id}:${dataset}`,
 			local
 		], { reject: false, detached: true });
@@ -636,7 +725,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 
 			const appUpdateSnapshots = receivedSnapshots.filter((snapshot) => { return snapshot.name.startsWith(poolUtils.APP_UPDATE_SNAPSHOT_PREFIX); });
 			const records = (await readRecords()).filter((record) => { return record.dataset === local && record.nodeId !== peer.id; });
-			const destroyedSnapshots = await destroySnapshots(local, [...appUpdateSnapshots.slice(0, -1), ...outdatedSwitchOverSnapshots(receivedSnapshots, records)]);
+			const destroyedSnapshots = await destroySnapshots(local, [...appUpdateSnapshots.slice(0, -1), ...outdatedSwitchOverSnapshots(receivedSnapshots, records, [])]);
 			hostModule.eventEmitter.emit('replication:received');
 			const snapshots = receivedSnapshots.filter((snapshot) => { return !destroyedSnapshots.has(snapshot.name); });
 			markWorking(failingPulls, keyOf(dataset, peer.id), `Replicating ${dataset} from ${peer.name || peer.address} works again.`);
@@ -709,7 +798,7 @@ const pull = async (peer, isExternal, payload) => {
 
 	const local = localDatasetOf(peer, isExternal, dataset);
 	const owner = await readProperty(local, poolUtils.REPLICA_PROPERTY);
-	if (owner !== null && owner !== peer.id) {
+	if (owner !== null && owner !== ownerIdOf(peer, isExternal)) {
 		if (isExternal) {
 			return { status: 'failed', message: 'This node already has its own data with the same name.' };
 		}
@@ -718,9 +807,8 @@ const pull = async (peer, isExternal, payload) => {
 		await execa('zfs', ['set', `${poolUtils.REPLICA_PROPERTY}=${peer.id}`, local]);
 	}
 
-	const key = keyOf(dataset, peer.id);
-	const existing = pulling.get(key);
-	if (existing) {
+	const existing = pulling.get(local);
+	if (existing?.peer.id === peer.id) {
 		if (payload.isUrgent && existing.lane.waiting.includes(existing)) {
 			existing.lane.waiting.splice(existing.lane.waiting.indexOf(existing), 1);
 			existing.lane.waiting.unshift(existing);
@@ -730,19 +818,25 @@ const pull = async (peer, isExternal, payload) => {
 	}
 
 	const lane = (Number.isFinite(payload.size) && payload.size < SMALL_TRANSFER_BYTES ? smallTransfers : bigTransfers);
-	const running = { peer, dataset, isExternal, lane, subprocess: null, promise: null, start: null };
-	pulling.set(key, running);
+	const running = { peer, dataset, isExternal, lane, subprocess: null, promise: null, start: null, isStopped: false };
+	pulling.set(local, running);
+	const stopped = (existing ? stopTransfers([existing]) : Promise.resolve());
 	running.promise = waitForSlot(running, Boolean(payload.isUrgent)).then(async (isStarted) => {
 		if (!isStarted) {
 			return;
 		}
 
 		try {
+			await stopped;
 			await transfer(peer, isExternal, dataset, running);
 		} finally {
 			releaseSlot(lane);
 		}
-	}).finally(() => { pulling.delete(key); });
+	}).finally(() => {
+		if (pulling.get(local) === running) {
+			pulling.delete(local);
+		}
+	});
 	return { status: 'ok', isQueued: lane.waiting.includes(running) };
 };
 
@@ -753,7 +847,7 @@ const held = async (peer, isExternal, payload) => {
 	}
 
 	const local = localDatasetOf(peer, isExternal, dataset);
-	if (await readProperty(local, poolUtils.REPLICA_PROPERTY) !== peer.id) {
+	if (await readProperty(local, poolUtils.REPLICA_PROPERTY) !== ownerIdOf(peer, isExternal)) {
 		return { status: 'ok', lastSnapshot: null, oldestSnapshotAt: null };
 	}
 
@@ -761,8 +855,11 @@ const held = async (peer, isExternal, payload) => {
 	return { status: 'ok', lastSnapshot: (snapshots.at(-1)?.name || null), oldestSnapshotAt: (snapshots[0]?.createdAt || null) };
 };
 
-const stopClusterTransfers = async () => {
-	const running = [...pulling.values()].filter((entry) => { return !entry.isExternal; });
+const stopTransfers = async (running) => {
+	for (const entry of running) {
+		entry.isStopped = true;
+	}
+
 	for (const entry of running.filter((item) => { return item.lane.waiting.includes(item); })) {
 		entry.lane.waiting.splice(entry.lane.waiting.indexOf(entry), 1);
 		entry.start(false);
@@ -781,7 +878,7 @@ const stopClusterTransfers = async () => {
 
 const promoteReplicas = async () => {
 	isPromoting = true;
-	await stopClusterTransfers();
+	await stopTransfers([...pulling.values()].filter((entry) => { return !entry.isExternal; }));
 	const replicas = await datasetsUtils.listReplicas();
 	if (!replicas.length) {
 		return;
@@ -821,7 +918,35 @@ const followVirtualIp = async () => {
 		}
 	}
 
+	const hasChanged = (isHolder !== null && isHolder !== holds);
 	isHolder = holds;
+	if (hasChanged) {
+		check();
+	}
+};
+
+const waitForPromotion = () => {
+	return following;
+};
+
+const buildPayload = async () => {
+	return { members: await readMembers() };
+};
+
+const receive = async (peer, payload) => {
+	const members = (Array.isArray(payload?.members) ? payload.members : []).filter((member) => {
+		return isReplicableDataset(member?.dataset) && nodeIdUtils.isNodeId(member.nodeId) && Number.isFinite(member.enabledAt);
+	}).map(({ dataset, nodeId, enabledAt }) => { return { dataset, nodeId, enabledAt }; });
+	if (!await saveMembers(members)) {
+		log.warn(`Could not keep the replication settings from ${peer.name || peer.address}.`);
+		return { status: 'failed', message: 'The replication settings could not be kept.' };
+	}
+
+	if (await virtualIpUtils.holdsVirtualIp()) {
+		check();
+	}
+
+	return { status: 'ok' };
 };
 
 const sleep = (ms) => {
@@ -910,14 +1035,21 @@ const register = (module) => {
 		.on('host:peers:external:updated', () => {
 			forgetRemovedNodes();
 		})
+		.on('host:storage:prepared', () => {
+			forgetRemovedNodes();
+		})
 		.on('host:network:virtualIp:updated', () => {
-			followVirtualIp();
+			following = followVirtualIp().catch((error) => { log.error('Could not follow the virtual IP:', error); });
 		});
 };
 
 export default {
 	name: 'replication',
 	register,
+	buildPayload,
+	receive,
+	readTargets,
+	waitForPromotion,
 	pull,
 	held,
 	receiveStatus,
