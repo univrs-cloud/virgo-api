@@ -12,6 +12,12 @@ const log = createLog('host:virtual_ip');
 const HANDOVER_TIMEOUT_MS = 15000;
 const HANDOVER_INTERVAL_MS = 500;
 const RETRY_INTERVAL_MS = 30000;
+const HANDOVER_VISIBLE_TIMEOUT_MS = 5000;
+const HANDOVER_SETTLE_MS = 60000;
+
+let isVirtualIpMoving = false;
+let movingTimer = null;
+let isStopping = false;
 
 const toInteger = (address) => {
 	return address.split('.').reduce((total, octet) => { return ((total << 8) >>> 0) + Number(octet); }, 0) >>> 0;
@@ -248,25 +254,58 @@ const propagate = async (module) => {
 	});
 };
 
+const waitForHandover = async (holderId) => {
+	const deadline = Date.now() + HANDOVER_VISIBLE_TIMEOUT_MS;
+	while (Date.now() < deadline && !discovery.discover().some((node) => { return node.id === holderId && node.isVirtualIpMoving; })) {
+		await new Promise((resolve) => { setTimeout(resolve, HANDOVER_INTERVAL_MS); });
+	}
+};
+
+const askToRelease = async (peer, holder, address) => {
+	try {
+		await peer.call(holder.id, 'virtualIp:release');
+	} catch (error) {
+		if (await networkUtils.isAddressInUse(address) !== false) {
+			throw error;
+		}
+
+		log.warn(`${holder.name || holder.address} does not answer and no longer holds ${address}; taking it over:`, error);
+		return false;
+	}
+
+	if (!await waitForRelease(address)) {
+		throw new Error(`${holder.name || holder.address} did not release ${address}.`);
+	}
+
+	return true;
+};
+
 const promote = async (job, module) => {
+	const { holderId: handingOverId, isContinued } = (job.data.config || {});
 	const configuration = await virtualIpUtils.readConfiguration();
 	if (!configuration?.address) {
 		throw new Error(`No virtual IP is configured on this node.`);
 	}
 
 	if (await networkUtils.holdsAddress(configuration.address)) {
+		if (isContinued) {
+			module.eventEmitter.emit('host:network:virtualIp:updated');
+		}
+
 		return `${configuration.address} is already held by this node.`;
 	}
 
 	const peer = module.getPlugin('peer');
-	const holder = await peer?.findHolder(configuration.address);
-	const holderId = (holder?.id ?? (await DataService.getConfiguration()).virtualIpHolder);
-	let hasReleased = false;
-	if (holder) {
-		await module.updateJobProgress(job, `Asking ${holder.name || holder.address} to release ${configuration.address}...`);
+	const { peers, virtualIpHolder } = await DataService.getConfiguration();
+	const handingOver = (peers || []).find((entry) => { return entry.id === handingOverId; });
+	const holder = (handingOver ?? (isContinued ? null : await peer?.findHolder(configuration.address)));
+	const holderId = (holder?.id ?? virtualIpHolder);
+	if (holder && !handingOver) {
 		try {
-			await peer?.call(holder.id, 'virtualIp:release');
-			hasReleased = true;
+			await module.updateJobProgress(job, `Asking ${holder.name || holder.address} to hand ${configuration.address} over...`);
+			await peer.call(holder.id, 'virtualIp:handover');
+			await waitForHandover(holder.id);
+			return `${holder.name || holder.address} is stopping its apps and replicating the latest data. This node takes over ${configuration.address} when that is done.`;
 		} catch (error) {
 			if (await networkUtils.isAddressInUse(configuration.address) !== false) {
 				throw error;
@@ -274,15 +313,27 @@ const promote = async (job, module) => {
 
 			log.warn(`${holder.name || holder.address} does not answer and no longer holds ${configuration.address}; taking it over:`, error);
 		}
-
-		if (!await waitForRelease(configuration.address)) {
-			throw new Error(`${holder.name || holder.address} did not release ${configuration.address}.`);
-		}
 	}
 
-	await module.updateJobProgress(job, `Claiming ${configuration.address}...`);
-	await writeEnvironmentFile(configuration);
-	await claim(configuration.address);
+	let hasReleased = false;
+	await DataService.setConfiguration(virtualIpUtils.TAKEOVER_KEY, true);
+	try {
+		if (handingOver) {
+			await module.updateJobProgress(job, `Asking ${holder.name || holder.address} to release ${configuration.address}...`);
+			hasReleased = await askToRelease(peer, holder, configuration.address);
+		}
+
+		await module.updateJobProgress(job, `Claiming ${configuration.address}...`);
+		await writeEnvironmentFile(configuration);
+		await claim(configuration.address);
+	} catch (error) {
+		if (!isStopping) {
+			await DataService.setConfiguration(virtualIpUtils.TAKEOVER_KEY, null);
+		}
+
+		throw error;
+	}
+
 	module.eventEmitter.emit('host:network:virtualIp:updated');
 	if (!holderId || hasReleased) {
 		return `${configuration.address} is now held by this node.`;
@@ -302,7 +353,7 @@ const promote = async (job, module) => {
  * address unheld if the other node could not be reached. Asking it to take over instead means it runs
  * its own promote, which asks this node to release and only then claims — so a peer that cannot be
  * reached leaves the address exactly where it was. */
-const handover = async (job, module) => {
+const moveToPeer = async (job, module) => {
 	const { config } = job.data;
 	const configuration = await virtualIpUtils.readConfiguration();
 	if (!configuration?.address) {
@@ -324,6 +375,79 @@ const handover = async (job, module) => {
 	}
 
 	return `${configuration.address} handed over.`;
+};
+
+const setVirtualIpMoving = (isActive, module) => {
+	clearTimeout(movingTimer);
+	isVirtualIpMoving = isActive;
+	module.eventEmitter.emit('host:network:virtualIp:moving:updated', isActive);
+};
+
+const finishHandover = async (module) => {
+	const { virtualIp } = await DataService.getConfiguration();
+	if (isVirtualIpMoving && discovery.discover().some((node) => { return node.holdsVirtualIp && node.virtualIp === virtualIp?.address; }) && !await networkUtils.holdsAddress(virtualIp.address)) {
+		setVirtualIpMoving(false, module);
+	}
+};
+
+const cancelHandover = async (module) => {
+	setVirtualIpMoving(false, module);
+	if (await virtualIpUtils.holdsVirtualIp()) {
+		await module.getPlugin('switch_over').cancel('The other node did not take over the virtual IP. Try again.');
+	}
+};
+
+const handover = async (job, module) => {
+	const { config } = job.data;
+	if (isVirtualIpMoving && !config.isRequested) {
+		throw new Error('The virtual IP is already being handed over.');
+	}
+
+	setVirtualIpMoving(true, module);
+	try {
+		const message = await moveToPeer(job, module);
+		movingTimer = setTimeout(() => {
+			cancelHandover(module).catch((error) => { log.error('Could not cancel the handover:', error); });
+		}, HANDOVER_SETTLE_MS);
+		return message;
+	} catch (error) {
+		setVirtualIpMoving(false, module);
+		if (config.isRequested && !isStopping) {
+			await reportFailure(config.peerId, error, module);
+		}
+
+		throw error;
+	}
+};
+
+const reportFailure = async (peerId, { message }, module) => {
+	try {
+		await module.getPlugin('peer').call(peerId, 'virtualIp:handover:failed', { message });
+	} catch (error) {
+		log.warn('Could not tell the other node that the virtual IP was not handed over:', error);
+	}
+};
+
+const requestHandover = async (peer, module) => {
+	if (isVirtualIpMoving) {
+		throw new Error('The virtual IP is already being handed over.');
+	}
+
+	setVirtualIpMoving(true, module);
+	if (!await module.addJob('host:network:virtualIp:handover', { config: { peerId: peer.id, isRequested: true }, username: peer.name || 'peer' })) {
+		setVirtualIpMoving(false, module);
+		throw new Error('Could not hand the virtual IP over.');
+	}
+};
+
+const continueTakeover = async (module) => {
+	if ((await DataService.getConfiguration())[virtualIpUtils.TAKEOVER_KEY]) {
+		await module.addJob('host:network:virtualIp:promote', { config: { isContinued: true } });
+	}
+};
+
+const handoverFailed = async (job) => {
+	throw new Error(job.data.config.message);
 };
 
 const release = async (job, module) => {
@@ -408,6 +532,15 @@ const register = (module) => {
 		});
 	}
 
+	module.eventEmitter.on('host:discovery:updated', () => {
+		finishHandover(module).catch((error) => { log.warn('Could not check whether the virtual IP was handed over:', error); });
+	});
+	module.eventEmitter.once('app:containers:fetched', () => {
+		continueTakeover(module).catch((error) => { log.error('Could not continue the takeover that was interrupted:', error); });
+	});
+	module.eventEmitter.on('api:shutdown', () => {
+		isStopping = true;
+	});
 	announce();
 	setInterval(() => {
 		retryClaim(module).catch((error) => {
@@ -438,6 +571,8 @@ export default {
 	validate,
 	validateAgainstPeers,
 	adoptEnvironmentConfiguration,
+	requestHandover,
+	isVirtualIpMoving: () => { return isVirtualIpMoving; },
 	commands: {
 		'host:network:virtualIp:handover': { job: 'host:network:virtualIp:handover' },
 		'host:network:virtualIp:promote': { job: 'host:network:virtualIp:promote' }
@@ -445,6 +580,7 @@ export default {
 	jobs: {
 		'host:network:virtualIp:promote': promote,
 		'host:network:virtualIp:handover': handover,
+		'host:network:virtualIp:handover:failed': handoverFailed,
 		'host:network:virtualIp:release': release
 	}
 };

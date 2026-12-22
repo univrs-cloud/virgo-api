@@ -6,6 +6,7 @@ import * as networkUtils from './network.js';
 
 const VIRTUAL_IP_UNIT = 'virgo-virtual-ip.service';
 const ENVIRONMENT_FILE = '/etc/default/virgo-virtual-ip';
+const TAKEOVER_KEY = 'virtualIpTakeover';
 
 const readEnvironmentFile = async () => {
 	try {
@@ -50,11 +51,17 @@ const holdsVirtualIp = async () => {
 	return Boolean(virtualIp?.address && await networkUtils.holdsAddress(virtualIp.address));
 };
 
+const alreadyHeldVirtualIp = async () => {
+	return !(await DataService.getConfiguration())[TAKEOVER_KEY] && await holdsVirtualIp();
+};
+
 export {
 	VIRTUAL_IP_UNIT,
 	ENVIRONMENT_FILE,
+	TAKEOVER_KEY,
 	readEnvironmentFile,
 	readConfiguration,
 	isEnabled,
-	holdsVirtualIp
+	holdsVirtualIp,
+	alreadyHeldVirtualIp
 };

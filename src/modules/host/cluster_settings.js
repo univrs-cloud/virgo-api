@@ -315,7 +315,7 @@ const followVirtualIp = async () => {
 
 const register = (module) => {
 	hostModule = module;
-	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
+	virtualIpUtils.alreadyHeldVirtualIp().then((holds) => { isHolder = holds; });
 	module.eventEmitter
 		.on('host:network:virtualIp:updated', () => {
 			followVirtualIp();

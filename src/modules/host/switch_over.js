@@ -17,6 +17,8 @@ const STATE_KEY = 'switchOverState';
 const RUNNING_APPS_KEY = 'runningApps';
 const KEPT_KEY = 'switchOverKept';
 const UNFINISHED_KEY = 'switchOverUnfinished';
+const ONGOING_KEY = 'switchOverOngoing';
+const RESTARTED_MESSAGE = 'The node holding the virtual IP restarted, so the virtual IP was not handed over. Try again.';
 const RUNNING_APPS_SETTLE_MS = 30000;
 const STANDBY_CHECK_INTERVAL_MS = 60000;
 const REPLICATION_TIMEOUT_MS = 6 * 3600000;
@@ -121,9 +123,17 @@ const timestamp = () => {
 };
 
 const restore = async (peerId, apps) => {
+	if (isStopping) {
+		return;
+	}
+
 	await DataService.setConfiguration(KEPT_KEY, null);
 	hostModule.eventEmitter.emit('host:samba:hold', false);
 	await startApps(apps);
+	if (!isStopping) {
+		await DataService.setConfiguration(ONGOING_KEY, null);
+	}
+
 	try {
 		await hostModule.getPlugin('peer').call(peerId, 'switchOver:state', { apps: null });
 	} catch (error) {
@@ -131,12 +141,32 @@ const restore = async (peerId, apps) => {
 	}
 };
 
+const cancel = async (message) => {
+	const ongoing = (await DataService.getConfiguration())[ONGOING_KEY];
+	if (!ongoing) {
+		return;
+	}
+
+	await restore(ongoing.peerId, ongoing.apps);
+	if (!ongoing.isRequested) {
+		await hostModule.addJob('host:network:virtualIp:handover:failed', { config: { message } });
+		return;
+	}
+
+	try {
+		await hostModule.getPlugin('peer').call(ongoing.peerId, 'virtualIp:handover:failed', { message });
+	} catch (error) {
+		log.warn('Could not tell the other node that the virtual IP was not handed over:', error);
+	}
+};
+
 const prepare = async (job, peerId) => {
-	if (resumesInProgress) {
+	const { peers, [ONGOING_KEY]: interrupted } = await DataService.getConfiguration();
+	if (resumesInProgress || interrupted) {
 		throw new Error('The apps are still starting on this node. Try again in a few minutes.');
 	}
 
-	const { peers } = await DataService.getConfiguration();
+	isInterruptionChecked = true;
 	const peer = (peers || []).find((entry) => { return entry.id === peerId; });
 	if (!peer) {
 		throw new Error('That node is not adopted.');
@@ -152,7 +182,7 @@ const prepare = async (job, peerId) => {
 	const datasets = targets.filter((dataset) => { return mountpoints.some((entry) => { return entry.name === dataset; }); });
 	await hostModule.getPlugin('peer').call(peerId, 'switchOver:state', { apps: replicatedApps });
 	try {
-		if (!await DataService.setConfiguration(KEPT_KEY, { apps: keptApps, shares: keptShares })) {
+		if (!await DataService.setConfiguration(ONGOING_KEY, { peerId, apps, isRequested: Boolean(job.data.config.isRequested) }) || !await DataService.setConfiguration(KEPT_KEY, { apps: keptApps, shares: keptShares })) {
 			throw new Error('The change could not be saved. Try again.');
 		}
 
@@ -161,7 +191,7 @@ const prepare = async (job, peerId) => {
 			await compose(app, ['down', '--remove-orphans']);
 		}
 
-		await hostModule.updateJobProgress(job, 'Stopping file sharing...');
+		await hostModule.updateJobProgress(job, 'Stopping folders and backup disks...');
 		hostModule.eventEmitter.emit('host:samba:hold', true);
 		await execa('systemctl', ['stop', 'smbd.service']);
 		if (datasets.length) {
@@ -175,7 +205,7 @@ const prepare = async (job, peerId) => {
 			await hostModule.getPlugin('replication').replicateNow(dataset, peerId, REPLICATION_TIMEOUT_MS);
 		}
 	} catch (error) {
-		log.warn(`Switching over to ${name} failed; starting the apps and file sharing here again:`, error);
+		log.warn(`Switching over to ${name} failed; starting the apps, folders and backup disks here again:`, error);
 		await restore(peerId, apps);
 		throw error;
 	}
@@ -231,20 +261,30 @@ const resumeApps = async () => {
 	const receivedApps = (configuration[STATE_KEY]?.apps ?? configuration[RUNNING_APPS_KEY]);
 	const kept = configuration[KEPT_KEY];
 	isHolder = true;
+	if (configuration[ONGOING_KEY] && !configuration[STATE_KEY]) {
+		await cancel(RESTARTED_MESSAGE);
+		return;
+	}
+
+	await hostModule.getPlugin('replication').waitForPromotion();
 	if (!receivedApps && !kept) {
+		await DataService.setConfiguration(virtualIpUtils.TAKEOVER_KEY, null);
 		return;
 	}
 
 	const unfinished = { apps: (receivedApps || []), kept: (kept || null) };
 	await DataService.setConfiguration(UNFINISHED_KEY, unfinished);
+	await DataService.setConfiguration(virtualIpUtils.TAKEOVER_KEY, null);
 	await DataService.setConfiguration(STATE_KEY, null);
 	await DataService.setConfiguration(KEPT_KEY, null);
 	await bringUp(unfinished);
 };
 
 const continueUnfinished = async () => {
-	const unfinished = (await DataService.getConfiguration())[UNFINISHED_KEY];
-	if (unfinished) {
+	const { [UNFINISHED_KEY]: unfinished, [ONGOING_KEY]: interrupted } = await DataService.getConfiguration();
+	if (interrupted) {
+		await cancel(RESTARTED_MESSAGE);
+	} else if (unfinished) {
 		await bringUp(unfinished);
 	}
 };
@@ -329,6 +369,7 @@ const followVirtualIp = async () => {
 	const { virtualIp } = await DataService.getConfiguration();
 	if (virtualIp?.address && !await virtualIpUtils.holdsVirtualIp()) {
 		isHolder = false;
+		await DataService.setConfiguration(ONGOING_KEY, null);
 	}
 };
 
@@ -379,7 +420,7 @@ const stopStandbyApps = async () => {
 
 const register = (module) => {
 	hostModule = module;
-	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
+	virtualIpUtils.alreadyHeldVirtualIp().then((holds) => { isHolder = holds; });
 	module.eventEmitter
 		.on('host:network:virtualIp:updated', () => {
 			followVirtualIp();
@@ -403,6 +444,7 @@ export default {
 	name: 'switch_over',
 	register,
 	prepare,
+	cancel,
 	receiveState,
 	buildPayload,
 	receive,

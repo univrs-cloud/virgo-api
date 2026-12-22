@@ -310,8 +310,9 @@ const refresh = () => {
 			return;
 		}
 
+		wasHolder ??= await virtualIpUtils.alreadyHeldVirtualIp();
 		const holds = await virtualIpUtils.holdsVirtualIp();
-		if (holds && wasHolder === false) {
+		if (holds && !wasHolder) {
 			await takeOver();
 		}
 

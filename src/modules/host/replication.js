@@ -32,6 +32,7 @@ const SMALL_TRANSFER_BYTES = 100 * 1024 ** 2;
 const BEHIND_AFTER_MS = 24 * 3600000;
 const PROGRESS_REPORT_MS = 5000;
 const SWITCH_OVER_POLL_MS = 2000;
+const SWITCH_OVER_SILENCE_MS = 60000;
 const SUMMARY_REFRESH_MS = 5 * 60000;
 const SUMMARY_SILENCE_MS = 15 * 60000;
 
@@ -1047,7 +1048,7 @@ const replicateNow = async (dataset, nodeId, timeoutMs) => {
 				throw new Error(transfer.error || `${dataset} could not be replicated.`);
 			}
 
-			if (!['running', 'queued'].includes(transfer?.state)) {
+			if (!['running', 'queued'].includes(transfer?.state) || Date.now() - transfer.updatedAt > SWITCH_OVER_SILENCE_MS) {
 				transfers.delete(key);
 				await request(target, node, await estimateSize(dataset, record?.lastSnapshot, newest.name));
 			}
@@ -1083,7 +1084,7 @@ const retryReplication = async (job, module) => {
 
 const register = (module) => {
 	hostModule = module;
-	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
+	virtualIpUtils.alreadyHeldVirtualIp().then((holds) => { isHolder = holds; });
 	forgetRemovedNodes().then(check);
 	queueMarking();
 	module.addJobSchedule(

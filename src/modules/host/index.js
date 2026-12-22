@@ -104,6 +104,10 @@ class HostModule extends BaseModule {
 				await this.#loadVirtualIp();
 				this.emitState('system');
 			})
+			.on('host:network:virtualIp:moving:updated', async () => {
+				await this.#loadVirtualIp();
+				this.emitState('system');
+			})
 			.on('host:network:virtualIp:holder:updated', async () => {
 				await this.#loadVirtualIp();
 				this.emitState('system');
@@ -606,7 +610,7 @@ class HostModule extends BaseModule {
 			const holding = (configuration?.address ? await virtualIpUtils.isEnabled() : false);
 			const { virtualIpHolder } = await DataService.getConfiguration();
 			this.mergeState('system', {
-				virtualIp: (configuration?.address ? { ...configuration, holding, lastHolderId: (virtualIpHolder ?? null) } : null)
+				virtualIp: (configuration?.address ? { ...configuration, holding, lastHolderId: (virtualIpHolder ?? null), isVirtualIpMoving: Boolean(this.getPlugin('virtual_ip')?.isVirtualIpMoving()) } : null)
 			});
 		} catch (error) {
 			log.error('Error reading the virtual IP configuration:', error);

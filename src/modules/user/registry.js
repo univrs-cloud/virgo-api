@@ -352,7 +352,7 @@ const register = (module) => {
 			queueImport(module);
 		}
 	});
-	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
+	virtualIpUtils.alreadyHeldVirtualIp().then((holds) => { isHolder = holds; });
 	updateUsersFile(module);
 };
 

@@ -1191,18 +1191,35 @@ const attachNamespace = () => {
 		});
 		handle('virtualIp:promote', async (payload, respond) => {
 			try {
-				await hostModule.addJob('host:network:virtualIp:promote', { username: connection.identity.peer.name || 'peer' });
+				await hostModule.addJob('host:network:virtualIp:promote', { config: { holderId: connection.identity.peer.id }, username: connection.identity.peer.name || 'peer' });
 				respond({ status: 'ok' });
 			} catch (error) {
 				respond({ status: 'failed', message: 'Could not take the virtual IP over.' });
 			}
 		});
+		handle('virtualIp:handover', async (payload, respond) => {
+			try {
+				await hostModule.getPlugin('virtual_ip').requestHandover(connection.identity.peer, hostModule);
+				respond({ status: 'ok' });
+			} catch (error) {
+				respond({ status: 'failed', message: error.message });
+			}
+		});
+		handle('virtualIp:handover:failed', async (payload, respond) => {
+			await hostModule.addJob('host:network:virtualIp:handover:failed', { config: { message: payload.message }, username: connection.identity.peer.name || 'peer' });
+			respond({ status: 'ok' });
+		});
 		handle('virtualIp:release', async (payload, respond) => {
 			// The only thing a peer may ask for, and only ever to let go — never to take. Recorded under
 			// the asking node's name so the job history shows which node the migration came from; the
 			// admin who started it is on that node.
+			if (!hostModule.getPlugin('virtual_ip').isVirtualIpMoving()) {
+				respond({ status: 'failed', message: 'The handover was cancelled. Try again.' });
+				return;
+			}
+
 			try {
-				await hostModule.addJob('host:network:virtualIp:release', { username: connection.identity.peer.name || 'peer' });
+				await hostModule.addJob('host:network:virtualIp:release', { username: connection.identity.peer.name || 'peer' }, { parallel: true });
 				respond({ status: 'ok' });
 			} catch (error) {
 				respond({ status: 'failed', message: 'Could not release the virtual IP.' });

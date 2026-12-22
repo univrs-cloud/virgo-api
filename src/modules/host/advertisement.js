@@ -28,6 +28,7 @@ const SAMBA_HOLD_MS = 15 * 60000;
 
 let advertiseQueue = Promise.resolve();
 let sambaHeldUntil = 0;
+let isVirtualIpMoving = false;
 
 const escapeXml = (value) => {
 	return String(value).replace(/[<>&'"]/g, (character) => {
@@ -72,6 +73,7 @@ const buildRecords = async () => {
 	if (virtualIp?.address) {
 		records.virtualip = virtualIp.address;
 		records.holds = (await networkUtils.holdsAddress(virtualIp.address) ? '1' : '0');
+		records.moving = (isVirtualIpMoving ? '1' : '0');
 	}
 
 	const { domainName } = await readIdentity();
@@ -302,6 +304,10 @@ const register = (module) => {
 			advertise();
 		})
 		.on('host:network:virtualIp:updated', () => {
+			advertise();
+		})
+		.on('host:network:virtualIp:moving:updated', (isActive) => {
+			isVirtualIpMoving = isActive;
 			advertise();
 		})
 		.on('shares:updated', () => {

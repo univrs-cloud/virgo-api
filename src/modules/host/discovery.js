@@ -64,6 +64,7 @@ const toPeer = (fields) => {
 		setupCompleted: records.setup === 'complete',
 		virtualIp: records.virtualip || null,
 		holdsVirtualIp: records.holds === '1',
+		isVirtualIpMoving: records.moving === '1',
 		cluster: records.cluster || null,
 		version: records.version || null
 	};
@@ -81,6 +82,7 @@ const isSamePeer = (first, second) => {
 		'setupCompleted',
 		'virtualIp',
 		'holdsVirtualIp',
+		'isVirtualIpMoving',
 		'cluster',
 		'version'
 	].every((key) => {
