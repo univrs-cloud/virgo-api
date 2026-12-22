@@ -137,8 +137,10 @@ const destroySnapshots = async (dataset, snapshots) => {
 	return destroyed;
 };
 
-const outdatedSwitchOverSnapshots = (snapshots) => {
-	return snapshots.slice(0, -1).filter((snapshot) => { return snapshot.name.startsWith(poolUtils.SWITCH_OVER_SNAPSHOT_PREFIX); });
+const outdatedSwitchOverSnapshots = (snapshots, records) => {
+	return snapshots.slice(0, -1).filter((snapshot) => {
+		return snapshot.name.startsWith(poolUtils.SWITCH_OVER_SNAPSHOT_PREFIX) && !records.some((record) => { return record.lastSnapshot === snapshot.name; });
+	});
 };
 
 const readNewestSnapshots = async (datasets) => {
@@ -544,7 +546,8 @@ const receiveStatus = async (peer, payload) => {
 
 	await publish();
 	if (state === 'succeeded') {
-		const destroyedSnapshots = await destroySnapshots(dataset, outdatedSwitchOverSnapshots(await readSnapshots(dataset)));
+		const records = (await readRecords()).filter((record) => { return record.dataset === dataset; });
+		const destroyedSnapshots = await destroySnapshots(dataset, outdatedSwitchOverSnapshots(await readSnapshots(dataset), records));
 		if (destroyedSnapshots.size) {
 			hostModule.eventEmitter.emit('host:storage:snapshots:fetch');
 		}
@@ -632,7 +635,8 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			}
 
 			const appUpdateSnapshots = receivedSnapshots.filter((snapshot) => { return snapshot.name.startsWith(poolUtils.APP_UPDATE_SNAPSHOT_PREFIX); });
-			const destroyedSnapshots = await destroySnapshots(local, [...appUpdateSnapshots.slice(0, -1), ...outdatedSwitchOverSnapshots(receivedSnapshots)]);
+			const records = (await readRecords()).filter((record) => { return record.dataset === local && record.nodeId !== peer.id; });
+			const destroyedSnapshots = await destroySnapshots(local, [...appUpdateSnapshots.slice(0, -1), ...outdatedSwitchOverSnapshots(receivedSnapshots, records)]);
 			hostModule.eventEmitter.emit('replication:received');
 			const snapshots = receivedSnapshots.filter((snapshot) => { return !destroyedSnapshots.has(snapshot.name); });
 			markWorking(failingPulls, keyOf(dataset, peer.id), `Replicating ${dataset} from ${peer.name || peer.address} works again.`);
