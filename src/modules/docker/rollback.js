@@ -6,6 +6,8 @@ import * as yaml from 'js-yaml';
 import docker from '../../utils/docker_client.js';
 import dockerPullProgressParser from '../../utils/docker_pull_progress_parser.js';
 import DataService from '../../database/data_service.js';
+import * as virtualIpUtils from '../../utils/virtual_ip.js';
+import * as datasetsUtils from '../../utils/datasets.js';
 import * as poolUtils from '../../utils/pool.js';
 import * as appsUtils from '../../utils/apps.js';
 import { createLog } from '../../utils/log.js';
@@ -161,6 +163,10 @@ const rollbackApp = async (job, module) => {
 	const existingApp = await DataService.getApplication(config?.name);
 	if (!existingApp) {
 		throw new Error(`App not found.`);
+	}
+
+	if (!await virtualIpUtils.holdsVirtualIp() && !await datasetsUtils.isNodeApp(existingApp.name)) {
+		throw new Error('Apps run only on the node holding the virtual IP.');
 	}
 
 	const title = existingApp.title;
