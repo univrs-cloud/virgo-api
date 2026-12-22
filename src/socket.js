@@ -5,6 +5,9 @@ import { folderPath } from './controllers/static.js';
 import * as readinessUtils from './utils/readiness.js';
 import * as trustedProxyUtils from './utils/trusted_proxy.js';
 import * as privateAddressUtils from './utils/private_address.js';
+import { createLog } from './utils/log.js';
+
+const log = createLog('socket');
 
 let io = null;
 
@@ -67,6 +70,22 @@ const gateStarting = (server) => {
 	});
 };
 
+const guardListeners = (socket, next) => {
+	const addListener = socket.on.bind(socket);
+	socket.on = (event, listener) => {
+		const guarded = async (...args) => {
+			try {
+				await listener.apply(socket, args);
+			} catch (error) {
+				log.error(`${event} failed on ${socket.nsp.name}: ${error?.message}`);
+			}
+		};
+		guarded.listener = listener;
+		return addListener(event, guarded);
+	};
+	next();
+};
+
 const initializeSocket = (server) => {
 	if (io) {
 		throw new Error('Socket.IO already initialized');
@@ -76,6 +95,7 @@ const initializeSocket = (server) => {
 		path: '/api',
 		allowRequest: (request, callback) => { callback(null, isSameOrigin(request)); }
 	});
+	io.on('new_namespace', (namespace) => { namespace.use(guardListeners); });
 	gateStarting(server);
 
 	return io;
