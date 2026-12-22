@@ -212,6 +212,11 @@ const readProperty = async (dataset, property) => {
 	return (exitCode === 0 ? JSON.parse(zfsGet || '{}')?.datasets?.[dataset]?.properties?.[property]?.value ?? null : null);
 };
 
+const refreshLists = () => {
+	hostModule.eventEmitter.emit('configured:updated');
+	hostModule.eventEmitter.emit('shares:updated');
+};
+
 const publish = async () => {
 	const holdsVirtualIp = await virtualIpUtils.holdsVirtualIp();
 	const targets = (holdsVirtualIp ? await readTargets() : []);
@@ -319,7 +324,7 @@ const receiveSummary = async (peer, isExternal, payload) => {
 };
 
 const forgetRemovedNodes = () => {
-	forgetQueue = forgetQueue.then(applyRemovedNodes).catch((error) => {
+	forgetQueue = forgetQueue.then(waitForPromotion).then(applyRemovedNodes).catch((error) => {
 		log.warn('Could not update replication after the nodes changed:', error);
 	});
 	return forgetQueue;
@@ -664,6 +669,13 @@ const transfer = async (peer, isExternal, dataset, running) => {
 	let reporting = Promise.resolve();
 	let isReporting = false;
 	let error = '';
+	let isUnlisted = false;
+	const list = async () => {
+		if (isUnlisted && await readProperty(local, 'name') !== null) {
+			isUnlisted = false;
+			refreshLists();
+		}
+	};
 	try {
 		if (await readProperty(parent, 'name') === null) {
 			await execa('zfs', ['create', '-p', '-o', 'canmount=off', parent]);
@@ -674,6 +686,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			return;
 		}
 
+		isUnlisted = (!isExternal && await readProperty(local, 'name') === null);
 		if (running.isStopped) {
 			return;
 		}
@@ -708,6 +721,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			if (!isReporting && Date.now() - reportedAt > PROGRESS_REPORT_MS) {
 				reportedAt = Date.now();
 				isReporting = true;
+				list().catch((error) => { log.warn(`Could not check whether ${local} is already here:`, error); });
 				reporting = report(peer, dataset, { state: 'running', sent, total: Math.max(total, sent) }).finally(() => { isReporting = false; });
 			}
 		});
@@ -904,8 +918,44 @@ const promoteReplicas = async () => {
 		}
 	}
 
-	hostModule.eventEmitter.emit('configured:updated');
-	hostModule.eventEmitter.emit('shares:updated');
+	refreshLists();
+};
+
+const markReplicas = async () => {
+	const { virtualIp, virtualIpHolder, peers } = await DataService.getConfiguration();
+	if (!virtualIp?.address || !virtualIpHolder || await virtualIpUtils.holdsVirtualIp()) {
+		return;
+	}
+
+	const holder = (peers || []).find((peer) => { return peer.id === virtualIpHolder; });
+	const name = (holder?.name || holder?.address || virtualIpHolder);
+	const replicas = await datasetsUtils.listReplicas();
+	const datasets = (await readRecords()).filter((record) => { return record.nodeId === virtualIpHolder && record.lastSucceededAt && !replicas.includes(record.dataset); }).map((record) => { return record.dataset; });
+	const policies = await sanoidUtils.getPolicies(datasets);
+	let hasMarked = false;
+	for (const dataset of datasets) {
+		try {
+			if (await readProperty(dataset, 'name') === null) {
+				continue;
+			}
+
+			await execa('zfs', ['set', `${poolUtils.REPLICA_PROPERTY}=${virtualIpHolder}`, dataset]);
+			hasMarked = true;
+			const { mode, rule } = (policies[dataset] || {});
+			await ((mode === 'enabled' && rule) ? sanoidUtils.setReplica(dataset, rule) : sanoidUtils.setMode(dataset, 'paused'));
+			log.info(`${dataset} is now a replica of ${name}, which holds the virtual IP.`);
+		} catch (error) {
+			log.error(`Could not make ${dataset} a replica of ${name}:`, error);
+		}
+	}
+
+	if (hasMarked) {
+		refreshLists();
+	}
+};
+
+const queueMarking = () => {
+	following = following.then(markReplicas).catch((error) => { log.error('Could not mark what this node replicates from the node holding the virtual IP:', error); });
 };
 
 const followVirtualIp = async () => {
@@ -1023,6 +1073,7 @@ const register = (module) => {
 	hostModule = module;
 	virtualIpUtils.holdsVirtualIp().then((holds) => { isHolder = holds; });
 	forgetRemovedNodes().then(check);
+	queueMarking();
 	module.addJobSchedule(
 		'host:replications:check',
 		{ pattern: `0 */${CHECK_SCHEDULE_MINUTES} * * * *` },
@@ -1039,7 +1090,10 @@ const register = (module) => {
 			forgetRemovedNodes();
 		})
 		.on('host:network:virtualIp:updated', () => {
-			following = followVirtualIp().catch((error) => { log.error('Could not follow the virtual IP:', error); });
+			following = following.then(followVirtualIp).catch((error) => { log.error('Could not follow the virtual IP:', error); });
+		})
+		.on('host:network:virtualIp:holder:updated', () => {
+			queueMarking();
 		});
 };
 
