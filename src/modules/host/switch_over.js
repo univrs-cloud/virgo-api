@@ -12,7 +12,6 @@ import { createLog } from '../../utils/log.js';
 const log = createLog('host:switch_over');
 
 const STATE_KEY = 'switchOverState';
-const SNAPSHOT_PREFIX = 'switch-over';
 const REPLICATION_TIMEOUT_MS = 6 * 3600000;
 
 let hostModule = null;
@@ -80,12 +79,13 @@ const prepare = async (job, peerId) => {
 	const shares = (await readShares()).filter((share) => { return share.isEnabled; });
 	const mountpoints = await datasetsUtils.readMountpoints();
 	const appDatasets = apps.map((app) => { return `${poolUtils.APPS_DATASET}/${app}`; }).filter((dataset) => { return mountpoints.some((entry) => { return entry.name === dataset; }); });
-	const datasets = [...new Set([...appDatasets, ...shares.map((share) => { return datasetsUtils.datasetOf(mountpoints, share.path); }).filter((dataset) => { return poolUtils.REPLICATED_PARENTS.some((parent) => { return dataset?.startsWith(`${parent}/`); }); })])];
-	const missing = datasets.filter((dataset) => { return !targets.includes(dataset); });
+	const requiredDatasets = [...new Set([...appDatasets, ...shares.map((share) => { return datasetsUtils.datasetOf(mountpoints, share.path); }).filter((dataset) => { return poolUtils.REPLICATED_PARENTS.some((parent) => { return dataset?.startsWith(`${parent}/`); }); })])];
+	const missing = requiredDatasets.filter((dataset) => { return !targets.includes(dataset); });
 	if (missing.length) {
 		throw new Error(`${missing.join(', ')} ${(missing.length === 1 ? 'is' : 'are')} not replicated to ${name}. Turn replication on for ${(missing.length === 1 ? 'it' : 'them')} first.`);
 	}
 
+	const datasets = targets.filter((dataset) => { return mountpoints.some((entry) => { return entry.name === dataset; }); });
 	await hostModule.getPlugin('peer').call(peerId, 'switchOver:state', { apps });
 	try {
 		await hostModule.updateJobProgress(job, 'Stopping apps...');
@@ -97,7 +97,7 @@ const prepare = async (job, peerId) => {
 		hostModule.eventEmitter.emit('host:samba:hold', true);
 		await execa('systemctl', ['stop', 'smbd.service']);
 		if (datasets.length) {
-			const snapshot = `${SNAPSHOT_PREFIX}_${timestamp()}`;
+			const snapshot = `${poolUtils.SWITCH_OVER_SNAPSHOT_PREFIX}${timestamp()}`;
 			await hostModule.updateJobProgress(job, 'Taking a final snapshot...');
 			await execa('zfs', ['snapshot', ...datasets.map((dataset) => { return `${dataset}@${snapshot}`; })]);
 		}

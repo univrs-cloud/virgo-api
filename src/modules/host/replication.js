@@ -1,4 +1,7 @@
+import { promises as fs } from 'fs';
+import path from 'path';
 import { execa } from 'execa';
+import ini from 'ini';
 import DataService from '../../database/data_service.js';
 import * as sanoidUtils from '../../utils/sanoid.js';
 import * as virtualIpUtils from '../../utils/virtual_ip.js';
@@ -12,6 +15,7 @@ const SSH_CONFIG_PATH = '/etc/virgo-replication/ssh_config';
 const NAME_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const SIZE_PATTERN = /\(~ ([0-9.]+) (KB|MB|GB)(?: remaining)?\)/;
 const UP_TO_DATE_PATTERN = /no snapshots on source newer than (\S+) on target/;
+const MISMATCH_PATTERN = /has no snapshots matching with/;
 const SIZE_UNITS = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
 const CHECK_INTERVAL_MS = 60000;
 const CHECK_SCHEDULE_MINUTES = 15;
@@ -117,6 +121,24 @@ const readSnapshots = async (dataset) => {
 	return Object.values(JSON.parse(zfsList || '{}')?.datasets || {}).map((snapshot) => {
 		return { name: snapshot.name.slice(snapshot.name.indexOf('@') + 1), createdAt: snapshot.properties?.creation?.value * 1000, transactionGroup: snapshot.properties?.createtxg?.value };
 	}).sort((a, b) => { return a.transactionGroup - b.transactionGroup; });
+};
+
+const destroySnapshots = async (dataset, snapshots) => {
+	const destroyed = new Set();
+	for (const snapshot of snapshots) {
+		const { exitCode, stderr } = await execa('zfs', ['destroy', '-r', `${dataset}@${snapshot.name}`], { reject: false });
+		if (exitCode === 0) {
+			destroyed.add(snapshot.name);
+		} else {
+			log.warn(`Could not remove the old snapshot ${dataset}@${snapshot.name}: ${stderr}`);
+		}
+	}
+
+	return destroyed;
+};
+
+const outdatedSwitchOverSnapshots = (snapshots) => {
+	return snapshots.slice(0, -1).filter((snapshot) => { return snapshot.name.startsWith(poolUtils.SWITCH_OVER_SNAPSHOT_PREFIX); });
 };
 
 const readNewestSnapshots = async (datasets) => {
@@ -352,6 +374,7 @@ const check = async (targetKey = null) => {
 			const nodes = await readNodes();
 			const datasets = [...new Set(targets.map((target) => { return target.dataset; }))];
 			const policies = await sanoidUtils.getPolicies(datasets);
+			const holdsVirtualIp = await virtualIpUtils.holdsVirtualIp();
 			const newestSnapshotsOfDatasets = await readNewestSnapshots(datasets);
 			if (!newestSnapshotsOfDatasets) {
 				continue;
@@ -370,6 +393,11 @@ const check = async (targetKey = null) => {
 					if (now - transfer.updatedAt > SILENCE_LIMIT_MS) {
 						transfers.set(key, { state: 'failed', error: `${node.name || node.address} stopped answering.`, lastAttemptAt: transfer.lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
 					}
+					continue;
+				}
+
+				if (!node.isExternal && !holdsVirtualIp) {
+					transfers.delete(key);
 					continue;
 				}
 
@@ -457,6 +485,34 @@ const toggleReplication = async (job, module) => {
 	return `Replication of ${name} to ${node.name || node.address} turned ${(isEnabled ? 'on' : 'off')}.`;
 };
 
+const readShareTitle = async (sharePath) => {
+	for (const file of poolUtils.SHARE_FILES) {
+		const content = await fs.readFile(path.join(poolUtils.SHARES_CONFIG_DIR, file), 'utf8').catch(() => { return ''; });
+		const share = Object.values(ini.parse(content)).find((section) => { return section.path === sharePath; });
+		if (share?.comment) {
+			return share.comment;
+		}
+	}
+
+	return null;
+};
+
+const mismatchMessage = async (dataset, nodeName) => {
+	const name = dataset.slice(dataset.lastIndexOf('/') + 1);
+	if (dataset.startsWith(`${poolUtils.APPS_DATASET}/`)) {
+		const title = ((await DataService.getApplication(name))?.title || name);
+		return `${nodeName} already has different ${title} data, so ${title} cannot replicate to ${nodeName}. Nothing was deleted. Remove the old ${title} data from ${nodeName}, then retry.`;
+	}
+
+	if (dataset.startsWith(`${poolUtils.BACKUP_DISKS_DATASET}/`)) {
+		const title = (await readShareTitle(`${poolUtils.BACKUP_DISKS_DIR}/${name}`) || name);
+		return `${nodeName} already has a backup disk named ${title} with different data, so ${title} cannot replicate to ${nodeName}. Nothing was deleted. Create a backup disk with a different name, turn on replication for the new backup disk and use the new backup disk for your backups.`;
+	}
+
+	const title = (await readShareTitle(`${poolUtils.FOLDERS_DIR}/${name}`) || name);
+	return `${nodeName} already has a folder named ${title} with different data, so ${title} cannot replicate to ${nodeName}. Nothing was deleted. Create a folder with a different name, turn on replication for the new folder and move the files from ${title} into the new folder.`;
+};
+
 const receiveStatus = async (peer, payload) => {
 	const { dataset, state } = payload || {};
 	const key = keyOf(dataset, peer.id);
@@ -481,12 +537,18 @@ const receiveStatus = async (peer, payload) => {
 		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_INTERRUPTION_MS, updatedAt: now });
 		markFailing(failingTransfers, key, 'interrupted', `Replication of ${dataset} to ${peer.name || peer.address} was interrupted: ${payload.error}`);
 	} else {
-		transfers.set(key, { state: 'failed', error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
-		markFailing(failingTransfers, key, 'failed', `Replication of ${dataset} to ${peer.name || peer.address} failed: ${payload.error}`);
+		const error = (payload.isMismatched ? await mismatchMessage(dataset, peer.name || peer.address) : payload.error);
+		transfers.set(key, { state: 'failed', error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
+		markFailing(failingTransfers, key, 'failed', `Replication of ${dataset} to ${peer.name || peer.address} failed: ${error}`);
 	}
 
 	await publish();
 	if (state === 'succeeded') {
+		const destroyedSnapshots = await destroySnapshots(dataset, outdatedSwitchOverSnapshots(await readSnapshots(dataset)));
+		if (destroyedSnapshots.size) {
+			hostModule.eventEmitter.emit('host:storage:snapshots:fetch');
+		}
+
 		check(key);
 	}
 
@@ -557,7 +619,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 				reporting = report(peer, dataset, { state: 'running', sent, total: Math.max(total, sent) }).finally(() => { isReporting = false; });
 			}
 		});
-		const { exitCode, stdout } = await subprocess;
+		const { exitCode, stdout, stderr } = await subprocess;
 		await reporting;
 		if (exitCode === 0) {
 			const receivedSnapshots = await readSnapshots(local);
@@ -570,16 +632,7 @@ const transfer = async (peer, isExternal, dataset, running) => {
 			}
 
 			const appUpdateSnapshots = receivedSnapshots.filter((snapshot) => { return snapshot.name.startsWith(poolUtils.APP_UPDATE_SNAPSHOT_PREFIX); });
-			const destroyedSnapshots = new Set();
-			for (const snapshot of appUpdateSnapshots.slice(0, -1)) {
-				const { exitCode: destroyExitCode, stderr } = await execa('zfs', ['destroy', '-r', `${local}@${snapshot.name}`], { reject: false });
-				if (destroyExitCode === 0) {
-					destroyedSnapshots.add(snapshot.name);
-				} else {
-					log.warn(`Could not remove the old update snapshot ${local}@${snapshot.name}: ${stderr}`);
-				}
-			}
-
+			const destroyedSnapshots = await destroySnapshots(local, [...appUpdateSnapshots.slice(0, -1), ...outdatedSwitchOverSnapshots(receivedSnapshots)]);
 			hostModule.eventEmitter.emit('replication:received');
 			const snapshots = receivedSnapshots.filter((snapshot) => { return !destroyedSnapshots.has(snapshot.name); });
 			markWorking(failingPulls, keyOf(dataset, peer.id), `Replicating ${dataset} from ${peer.name || peer.address} works again.`);
@@ -590,6 +643,12 @@ const transfer = async (peer, isExternal, dataset, running) => {
 		const token = await readProperty(local, 'receive_resume_token');
 		if (token && token !== '-') {
 			await report(peer, dataset, { state: 'interrupted', sent, total: Math.max(total, sent), error: `The connection to ${peer.name || peer.address} dropped.` });
+			return;
+		}
+
+		if (MISMATCH_PATTERN.test(stdout) || MISMATCH_PATTERN.test(stderr)) {
+			markFailing(failingPulls, keyOf(dataset, peer.id), 'mismatched', `Did not replicate ${dataset} from ${peer.name || peer.address}: ${local} holds different data and was left untouched.`);
+			await report(peer, dataset, { state: 'failed', isMismatched: true });
 			return;
 		}
 

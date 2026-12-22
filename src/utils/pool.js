@@ -22,6 +22,7 @@ const TRAEFIK_CONFIG_DIR = `${TRAEFIK_DIR}/config`;
 const ARCSTATS_FILE = '/proc/spl/kstat/zfs/arcstats';
 const IMAGES_PROPERTY = 'univrs:images';
 const APP_UPDATE_SNAPSHOT_PREFIX = 'update_';
+const SWITCH_OVER_SNAPSHOT_PREFIX = 'switch-over_';
 const SCOPE_PROPERTY = 'univrs:scope';
 const REPLICA_PROPERTY = 'univrs:replica-of';
 const NODE_SCOPE = 'node';
@@ -50,6 +51,7 @@ export {
 	ARCSTATS_FILE,
 	IMAGES_PROPERTY,
 	APP_UPDATE_SNAPSHOT_PREFIX,
+	SWITCH_OVER_SNAPSHOT_PREFIX,
 	SCOPE_PROPERTY,
 	REPLICA_PROPERTY,
 	NODE_SCOPE
