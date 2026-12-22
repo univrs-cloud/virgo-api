@@ -16,6 +16,7 @@ const log = createLog('host:switch_over');
 const STATE_KEY = 'switchOverState';
 const RUNNING_APPS_KEY = 'runningApps';
 const KEPT_KEY = 'switchOverKept';
+const UNFINISHED_KEY = 'switchOverUnfinished';
 const RUNNING_APPS_SETTLE_MS = 30000;
 const STANDBY_CHECK_INTERVAL_MS = 60000;
 const REPLICATION_TIMEOUT_MS = 6 * 3600000;
@@ -24,14 +25,17 @@ let hostModule = null;
 let isHolder = null;
 let runningAppsTimer = null;
 let isStoppingApps = false;
+let resumesInProgress = 0;
+let isInterruptionChecked = false;
+let isStopping = false;
 const failingStops = new Set();
 
-const readRunningApps = async () => {
+const readApps = async (listOptions = []) => {
 	const nodeApps = await datasetsUtils.readNodeApps();
 	const apps = (await DataService.getApplications()).map((application) => { return application.name; }).filter((name) => { return !nodeApps.includes(name.toLowerCase()); });
-	const { stdout } = await execa('docker', ['ps', '--format', '{{.Label "com.docker.compose.project"}}']);
-	const running = stdout.split('\n').map((line) => { return line.trim().toLowerCase(); });
-	return apps.filter((name) => { return running.includes(name.toLowerCase()); });
+	const { stdout } = await execa('docker', ['ps', ...listOptions, '--format', '{{.Label "com.docker.compose.project"}}']);
+	const projects = stdout.split('\n').map((line) => { return line.trim().toLowerCase(); });
+	return apps.filter((name) => { return projects.includes(name.toLowerCase()); });
 };
 
 const readShares = async () => {
@@ -70,8 +74,23 @@ const compose = async (name, args) => {
 	await execa('docker', ['compose', '-p', name, ...args], { cwd: path.join(poolUtils.APPS_DIR, name, appsUtils.COMPOSE_DIR) });
 };
 
-const startApps = async (apps) => {
+const pullImages = async (name) => {
+	try {
+		await compose(name, ['pull']);
+	} catch (error) {
+		log.warn(`Could not download the latest images of ${name}; using the ones already on this node:`, error);
+	}
+};
+
+const startApps = async (apps, appsToPull = []) => {
 	for (const name of apps) {
+		if (appsToPull.includes(name)) {
+			await pullImages(name);
+			if (!isHolder) {
+				return;
+			}
+		}
+
 		try {
 			await compose(name, ['up', '-d']);
 		} catch (error) {
@@ -80,6 +99,21 @@ const startApps = async (apps) => {
 	}
 
 	hostModule.eventEmitter.emit('configured:updated');
+};
+
+const createStoppedApps = async (apps) => {
+	for (const name of apps) {
+		await pullImages(name);
+		if (!isHolder) {
+			return;
+		}
+
+		try {
+			await compose(name, ['create']);
+		} catch (error) {
+			log.error(`Could not prepare ${name}, which is stopped:`, error);
+		}
+	}
 };
 
 const timestamp = () => {
@@ -98,6 +132,10 @@ const restore = async (peerId, apps) => {
 };
 
 const prepare = async (job, peerId) => {
+	if (resumesInProgress) {
+		throw new Error('The apps are still starting on this node. Try again in a few minutes.');
+	}
+
 	const { peers } = await DataService.getConfiguration();
 	const peer = (peers || []).find((entry) => { return entry.id === peerId; });
 	if (!peer) {
@@ -106,7 +144,7 @@ const prepare = async (job, peerId) => {
 
 	const name = (peer.name || peer.address);
 	const targets = (await hostModule.getPlugin('replication').readTargets()).filter((target) => { return target.nodeId === peerId; }).map((target) => { return target.dataset; });
-	const apps = await readRunningApps();
+	const apps = await readApps();
 	const mountpoints = await datasetsUtils.readMountpoints();
 	const replicatedApps = apps.filter((app) => { return targets.includes(`${poolUtils.APPS_DATASET}/${app}`); });
 	const keptApps = apps.filter((app) => { return !replicatedApps.includes(app); });
@@ -120,7 +158,7 @@ const prepare = async (job, peerId) => {
 
 		await hostModule.updateJobProgress(job, 'Stopping apps...');
 		for (const app of apps) {
-			await compose(app, ['stop']);
+			await compose(app, ['down', '--remove-orphans']);
 		}
 
 		await hostModule.updateJobProgress(job, 'Stopping file sharing...');
@@ -160,22 +198,8 @@ const receiveState = async (peer, payload) => {
 	return { status: 'ok' };
 };
 
-const resume = async () => {
-	if (isHolder) {
-		return;
-	}
-
-	const configuration = await DataService.getConfiguration();
-	const receivedApps = (configuration[STATE_KEY]?.apps ?? configuration[RUNNING_APPS_KEY]);
-	const kept = configuration[KEPT_KEY];
-	isHolder = true;
-	if (!receivedApps && !kept) {
-		return;
-	}
-
-	const apps = [...new Set([...(receivedApps || []), ...(kept?.apps || [])])];
-	await DataService.setConfiguration(STATE_KEY, null);
-	await DataService.setConfiguration(KEPT_KEY, null);
+const bringUp = async ({ apps: receivedApps, kept }) => {
+	const apps = [...new Set([...receivedApps, ...(kept?.apps || [])])];
 	await hostModule.getPlugin('replication').waitForPromotion();
 	if (kept?.shares?.length) {
 		try {
@@ -186,10 +210,77 @@ const resume = async () => {
 	}
 
 	const mountpoints = await datasetsUtils.readMountpoints();
-	const available = apps.filter((app) => { return mountpoints.some((dataset) => { return dataset.name === `${poolUtils.APPS_DATASET}/${app}`; }); });
+	const isAvailable = (app) => { return mountpoints.some((dataset) => { return dataset.name === `${poolUtils.APPS_DATASET}/${app}`; }); };
+	const available = apps.filter(isAvailable);
 	await DataService.setConfiguration(RUNNING_APPS_KEY, available);
 	log.info(`Starting the ${available.length} apps that ran before the switch-over.`);
-	await startApps(available);
+	await startApps(available, available.filter((name) => { return !kept?.apps?.includes(name); }));
+	const runningApps = await readApps();
+	const nodeApps = await datasetsUtils.readNodeApps();
+	const stopped = (await DataService.getApplications()).map((application) => { return application.name; }).filter((name) => { return !nodeApps.includes(name.toLowerCase()) && !available.includes(name) && !runningApps.includes(name) && isAvailable(name); });
+	await createStoppedApps(stopped);
+};
+
+const resumeApps = async () => {
+	if (isHolder) {
+		return;
+	}
+
+	isInterruptionChecked = true;
+	const configuration = await DataService.getConfiguration();
+	const receivedApps = (configuration[STATE_KEY]?.apps ?? configuration[RUNNING_APPS_KEY]);
+	const kept = configuration[KEPT_KEY];
+	isHolder = true;
+	if (!receivedApps && !kept) {
+		return;
+	}
+
+	const unfinished = { apps: (receivedApps || []), kept: (kept || null) };
+	await DataService.setConfiguration(UNFINISHED_KEY, unfinished);
+	await DataService.setConfiguration(STATE_KEY, null);
+	await DataService.setConfiguration(KEPT_KEY, null);
+	await bringUp(unfinished);
+};
+
+const continueUnfinished = async () => {
+	const unfinished = (await DataService.getConfiguration())[UNFINISHED_KEY];
+	if (unfinished) {
+		await bringUp(unfinished);
+	}
+};
+
+const resume = async (run) => {
+	resumesInProgress += 1;
+	try {
+		await run();
+	} finally {
+		if (resumesInProgress === 1 && !isStopping) {
+			await DataService.setConfiguration(UNFINISHED_KEY, null);
+		}
+
+		resumesInProgress -= 1;
+		scheduleTracking();
+	}
+};
+
+const checkInterruption = async () => {
+	if (isInterruptionChecked || !isHolder) {
+		return;
+	}
+
+	isInterruptionChecked = true;
+	try {
+		await readApps();
+	} catch (error) {
+		isInterruptionChecked = false;
+		return;
+	}
+
+	try {
+		await resume(continueUnfinished);
+	} catch (error) {
+		log.error('Could not finish the switch-over that was interrupted:', error);
+	}
 };
 
 const isShuttingDown = async () => {
@@ -198,11 +289,11 @@ const isShuttingDown = async () => {
 };
 
 const trackRunningApps = async () => {
-	if (!isHolder || !await virtualIpUtils.holdsVirtualIp() || await isShuttingDown()) {
+	if (resumesInProgress || !isHolder || !await virtualIpUtils.holdsVirtualIp() || await isShuttingDown()) {
 		return;
 	}
 
-	const apps = (await readRunningApps()).sort();
+	const apps = (await readApps()).sort();
 	const known = (await DataService.getConfiguration())[RUNNING_APPS_KEY];
 	if (JSON.stringify(apps) !== JSON.stringify(known) && await DataService.setConfiguration(RUNNING_APPS_KEY, apps)) {
 		hostModule.eventEmitter.emit('switchOver:apps:updated');
@@ -263,13 +354,13 @@ const stopStandbyApps = async () => {
 			return;
 		}
 
-		for (const name of await readRunningApps()) {
+		for (const name of await readApps(['-a'])) {
 			if (!await isStandby()) {
 				return;
 			}
 
 			try {
-				await compose(name, ['stop']);
+				await compose(name, ['down', '--remove-orphans']);
 				failingStops.delete(name);
 				log.info(`Stopped ${name}: another node holds the virtual IP and runs the apps.`);
 			} catch (error) {
@@ -294,9 +385,13 @@ const register = (module) => {
 			followVirtualIp();
 		})
 		.on('cluster:settings:applied', () => {
-			resume().catch((error) => { log.error('Could not finish the switch-over:', error); });
+			resume(resumeApps).catch((error) => { log.error('Could not finish the switch-over:', error); });
+		})
+		.on('api:shutdown', () => {
+			isStopping = true;
 		})
 		.on('app:containers:fetched', () => {
+			checkInterruption();
 			scheduleTracking();
 		})
 		.on('host:discovery:updated', () => {
