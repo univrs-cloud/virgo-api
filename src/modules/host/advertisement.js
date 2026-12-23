@@ -277,7 +277,7 @@ const advertise = () => {
 	return advertiseQueue;
 };
 
-const advertiseWhenSettled = async () => {
+const advertiseWhenSettled = async (module) => {
 	const deadline = Date.now() + SETTLE_TIMEOUT_MS;
 	let hasWaited = false;
 	while (await isVirtualIpActivating() && Date.now() < deadline) {
@@ -287,12 +287,13 @@ const advertiseWhenSettled = async () => {
 
 	if (hasWaited) {
 		advertise();
+		module.eventEmitter.emit('host:network:virtualIp:settled');
 	}
 };
 
 const register = (module) => {
 	advertise();
-	advertiseWhenSettled();
+	advertiseWhenSettled(module);
 
 	setupStateUtils.watchCompleted(() => {
 		advertise();

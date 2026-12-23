@@ -87,6 +87,17 @@ const reportPeersToFleet = async () => {
 	fleetSocket.emit('node:peers', { selfId: await nodeIdUtils.getNodeId(), peers: lastPeers });
 };
 
+const reportVirtualIpToFleet = async () => {
+	try {
+		const holdsVirtualIp = await virtualIpUtils.holdsVirtualIp();
+		if (fleetSocket?.connected) {
+			fleetSocket.emit('node:holdsVirtualIp', holdsVirtualIp);
+		}
+	} catch (error) {
+		log.error('Error reporting the virtual IP to fleet:', error);
+	}
+};
+
 const reportDomainToFleet = async () => {
 	if (!fleetSocket?.connected) {
 		return;
@@ -255,6 +266,7 @@ const connect = async ({ token, nodeId }) => {
 		reportPeersToFleet().catch((error) => {
 			log.error('Error reporting peers to fleet:', error);
 		});
+		reportVirtualIpToFleet();
 		requestAppUpdateJobs();
 		scheduleDomainReport();
 	});
@@ -487,6 +499,8 @@ const register = (module) => {
 	module.eventEmitter.on('host:network:virtualIp:updated', scheduleDomainReport);
 	module.eventEmitter.on('host:network:interface:updated', refreshWebrtcBindAddress);
 	module.eventEmitter.on('host:network:virtualIp:updated', refreshWebrtcBindAddress);
+	module.eventEmitter.on('host:network:virtualIp:updated', reportVirtualIpToFleet);
+	module.eventEmitter.on('host:network:virtualIp:settled', reportVirtualIpToFleet);
 	// A node that boots before its pool reads no configuration at all, so an enrolment carried by a
 	// pool imported afterwards is only discovered when the configuration becomes readable.
 	module.eventEmitter.on('configuration:updated', startIfEnabled);
