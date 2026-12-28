@@ -289,10 +289,14 @@ const withReceived = (task) => {
 	return run;
 };
 
+const isMismatched = (entry) => {
+	return entry.isEnabled && failingPulls.get(keyOf(entry.dataset, entry.sourceId)) === 'mismatched';
+};
+
 const publishReceived = async () => {
 	const entries = ((await DataService.getConfiguration()).receivedReplications || []);
 	const now = Date.now();
-	const receivedReplications = Object.fromEntries(entries.map((entry) => { return [entry.dataset, { ...entry, isDisconnected: now - entry.receivedAt > SUMMARY_SILENCE_MS }]; }));
+	const receivedReplications = Object.fromEntries(entries.map((entry) => { return [entry.dataset, { ...entry, isDisconnected: now - entry.receivedAt > SUMMARY_SILENCE_MS, isMismatched: isMismatched(entry) }]; }));
 	hostModule.setState('receivedReplications', receivedReplications);
 	hostModule.emitChanged('host:replications:received', receivedReplications, { audience: 'admin' });
 };
@@ -585,19 +589,31 @@ const readShareTitle = async (sharePath) => {
 	return null;
 };
 
-const mismatchMessage = async (dataset, nodeName) => {
+const titleOf = async (dataset) => {
 	const name = dataset.slice(dataset.lastIndexOf('/') + 1);
 	if (dataset.startsWith(`${poolUtils.APPS_DATASET}/`)) {
-		const title = ((await DataService.getApplication(name))?.title || name);
+		return ((await DataService.getApplication(name))?.title || name);
+	}
+
+	const directory = (dataset.startsWith(`${poolUtils.BACKUP_DISKS_DATASET}/`) ? poolUtils.BACKUP_DISKS_DIR : poolUtils.FOLDERS_DIR);
+	return (await readShareTitle(`${directory}/${name}`) || name);
+};
+
+const mismatchMessage = async (dataset, node) => {
+	const title = await titleOf(dataset);
+	const nodeName = (node.name || node.address);
+	if (!node.isExternal) {
+		return `${nodeName} already has different ${title} data, so ${title} cannot replicate to ${nodeName}. Nothing was deleted. Open ${title} on ${nodeName} and select Delete data to replicate it again.`;
+	}
+
+	if (dataset.startsWith(`${poolUtils.APPS_DATASET}/`)) {
 		return `${nodeName} already has different ${title} data, so ${title} cannot replicate to ${nodeName}. Nothing was deleted. Remove the old ${title} data from ${nodeName}, then retry.`;
 	}
 
 	if (dataset.startsWith(`${poolUtils.BACKUP_DISKS_DATASET}/`)) {
-		const title = (await readShareTitle(`${poolUtils.BACKUP_DISKS_DIR}/${name}`) || name);
 		return `${nodeName} already has a backup disk named ${title} with different data, so ${title} cannot replicate to ${nodeName}. Nothing was deleted. Create a backup disk with a different name, turn on replication for the new backup disk and use the new backup disk for your backups.`;
 	}
 
-	const title = (await readShareTitle(`${poolUtils.FOLDERS_DIR}/${name}`) || name);
 	return `${nodeName} already has a folder named ${title} with different data, so ${title} cannot replicate to ${nodeName}. Nothing was deleted. Create a folder with a different name, turn on replication for the new folder and move the files from ${title} into the new folder.`;
 };
 
@@ -625,7 +641,7 @@ const receiveStatus = async (peer, payload) => {
 		transfers.set(key, { state, sent: (Number(payload.sent) || 0), total: (Number(payload.total) || 0), error: payload.error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_INTERRUPTION_MS, updatedAt: now });
 		markFailing(failingTransfers, key, 'interrupted', `Replication of ${dataset} to ${peer.name || peer.address} was interrupted: ${payload.error}`);
 	} else {
-		const error = (payload.isMismatched ? await mismatchMessage(dataset, peer.name || peer.address) : payload.error);
+		const error = (payload.isMismatched ? await mismatchMessage(dataset, (await readNodes()).find((node) => { return node.id === peer.id; }) ?? peer) : payload.error);
 		transfers.set(key, { state: 'failed', error, lastAttemptAt, nextAttemptAt: now + RETRY_AFTER_FAILURE_MS, updatedAt: now });
 		markFailing(failingTransfers, key, 'failed', `Replication of ${dataset} to ${peer.name || peer.address} failed: ${error}`);
 	}
@@ -1082,6 +1098,43 @@ const retryReplication = async (job, module) => {
 	return `Replication of ${name} to ${node.name || node.address} is queued to start again.`;
 };
 
+const deleteReplica = async (job, module) => {
+	const { dataset } = job.data.config;
+	if (!isReplicableDataset(dataset)) {
+		throw new Error('Only the data of an app, a folder or a backup disk can be deleted.');
+	}
+
+	const sourceId = await readProperty(dataset, poolUtils.REPLICA_PROPERTY);
+	const received = ((await DataService.getConfiguration()).receivedReplications || []).find((entry) => { return entry.dataset === dataset && entry.sourceId === sourceId; });
+	const title = await titleOf(dataset);
+	if (!received || !isMismatched(received)) {
+		throw new Error(`The ${title} data on this node is not blocking replication, so nothing was deleted.`);
+	}
+
+	await module.updateJobProgress(job, `Deleting the ${title} data on this node...`);
+	const running = pulling.get(dataset);
+	if (running) {
+		await stopTransfers([running]);
+	}
+
+	if (isPromoting || await virtualIpUtils.holdsVirtualIp() || await readProperty(dataset, poolUtils.REPLICA_PROPERTY) !== sourceId) {
+		throw new Error(`This node now uses the ${title} data itself, so nothing was deleted.`);
+	}
+
+	const { exitCode, stderr } = await execa('zfs', ['destroy', '-r', dataset], { reject: false });
+	if (exitCode !== 0) {
+		log.error(`Could not delete the replica ${dataset}: ${stderr}`);
+		throw new Error(`The ${title} data could not be deleted. Try again.`);
+	}
+
+	failingPulls.delete(keyOf(dataset, sourceId));
+	log.info(`Deleted the replica ${dataset}, which held different data than its source.`);
+	refreshLists();
+	module.eventEmitter.emit('host:storage:snapshots:fetch');
+	await publishReceived();
+	return `The ${title} data on this node was deleted. ${title} replicates here again on the next try.`;
+};
+
 const register = (module) => {
 	hostModule = module;
 	virtualIpUtils.alreadyHeldVirtualIp().then((holds) => { isHolder = holds; });
@@ -1122,17 +1175,20 @@ export default {
 	receiveStatus,
 	receiveSummary,
 	replicateNow,
+	titleOf,
 	pollers: [
 		{ run: publishReceived, interval: CHECK_INTERVAL_MS, audience: 'admin' },
 		{ run: reportQueued, interval: QUEUED_REPORT_MS, keepAlive: true }
 	],
 	commands: {
 		'host:replications:toggle': { job: 'host:replications:toggle' },
-		'host:replications:retry': { job: 'host:replications:retry', parallel: true }
+		'host:replications:retry': { job: 'host:replications:retry', parallel: true },
+		'host:replications:delete': { job: 'host:replications:delete' }
 	},
 	jobs: {
 		'host:replications:toggle': toggleReplication,
 		'host:replications:retry': retryReplication,
+		'host:replications:delete': deleteReplica,
 		'host:replications:check': async () => {
 			await check();
 			return ``;

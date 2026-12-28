@@ -1,0 +1,16 @@
+#!/bin/bash
+
+app_dir="/var/www/virgo-api/app"
+subject="$2"
+recipients=("${@:3}")
+
+body=$(mktemp)
+message=$(mktemp)
+trap 'rm -f "$body" "$message"' EXIT
+cat > "$body"
+
+if /usr/local/bin/node "$app_dir/src/emails/zfs.js" "$subject" "${recipients[@]}" < "$body" > "$message" && msmtp -- "${recipients[@]}" < "$message"; then
+	exit 0
+fi
+
+mail -s "$subject" "${recipients[@]}" < "$body"
