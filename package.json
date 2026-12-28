@@ -90,12 +90,12 @@
 		"validator": "^13.15.23"
 	},
 	"allowScripts": {
-		"bufferutil@4.2.0": true,
 		"sqlite3@6.0.1": true,
 		"cpu-features": false,
 		"msgpackr-extract": false,
 		"node-pty@1.1.0": true,
 		"protobufjs": false,
-		"ssh2": false
+		"ssh2": false,
+		"bufferutil@4.3.0": true
 	}
 }
