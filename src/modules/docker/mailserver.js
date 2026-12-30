@@ -1,12 +1,15 @@
 import { promises as fs } from 'fs';
 import net from 'net';
 import path from 'path';
+import { Resolver } from 'dns/promises';
 import { execa } from 'execa';
+import docker from '../../utils/docker_client.js';
 import { createLog } from '../../utils/log.js';
 
 const log = createLog('docker:mailserver');
 
 const APP_NAME = 'mailserver';
+const RESOLVER_SERVICE = 'unbound';
 const DEFAULT_SELECTOR = 'dms';
 const UNMAPPED_SELECTOR = 'mail';
 const DKIM_RECORD_SUFFIX = '.public.dns.txt';
@@ -15,16 +18,26 @@ const DOMAIN_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)
 const LOCAL_PART_PATTERN = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
 const QUOTA_UNITS = { b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3, t: 1024 ** 4 };
 const BANS_REFRESH_INTERVAL_MS = 60 * 1000;
+const UNBOUND_ADDRESS = '10.30.0.2';
+const DNS_TIMEOUT_MS = 4 * 1000;
+const DNS_TRIES = 2;
+const PUBLIC_ADDRESS_NAME = 'whoami.akamai.net';
+const NO_RECORD_CODES = ['ENODATA', 'ENOTFOUND'];
+const SHARED_TXT_PREFIXES = ['v=spf1', 'mailconf='];
 let pendingLoad = null;
 
 const configDir = (module) => {
 	return path.join(module.appsDir, APP_NAME, 'config');
 };
 
-const findMailContainer = (module) => {
+const findContainer = (module, service) => {
 	return module.toArray(module.getState('containers')).find((container) => {
-		return String(container.labels?.comDockerComposeProject ?? '').toLowerCase() === APP_NAME && String(container.labels?.comDockerComposeService ?? '').toLowerCase() === APP_NAME && container.state === 'running';
+		return String(container.labels?.comDockerComposeProject ?? '').toLowerCase() === APP_NAME && String(container.labels?.comDockerComposeService ?? '').toLowerCase() === service && container.state === 'running';
 	});
+};
+
+const findMailContainer = (module) => {
+	return findContainer(module, APP_NAME);
 };
 
 const requireMailContainer = (module) => {
@@ -227,6 +240,118 @@ const readBans = async (container) => {
 	return [...bans.values()];
 };
 
+const buildDnsRecords = (domain, defaultDomain, dkim) => {
+	const mxDomain = (defaultDomain ?? domain);
+	const mailHost = `mail.${mxDomain}`;
+	return [
+		{ type: 'MX', name: domain, value: mailHost },
+		{ type: 'TXT', name: domain, value: 'v=spf1 mx -all' },
+		...(dkim ? [{ type: 'TXT', name: `${dkim.selector}._domainkey.${domain}`, value: dkim.record }] : []),
+		{ type: 'TXT', name: `_dmarc.${domain}`, value: 'v=DMARC1; p=quarantine' },
+		{ type: 'SRV', name: `_imaps._tcp.${domain}`, value: `0 1 993 ${mailHost}` },
+		{ type: 'SRV', name: `_submissions._tcp.${domain}`, value: `0 1 465 ${mailHost}` },
+		{ type: 'SRV', name: `_autodiscover._tcp.${domain}`, value: `0 1 443 autodiscover.${mxDomain}` },
+		{ type: 'TXT', name: domain, value: `mailconf=https://autoconfig.${mxDomain}/mail/config-v1.1.xml` },
+		...(domain === mxDomain ? [
+			{ type: 'A', name: mailHost, value: null },
+			{ type: 'A', name: `autoconfig.${mxDomain}`, value: null },
+			{ type: 'A', name: `autodiscover.${mxDomain}`, value: null },
+			{ type: 'PTR', name: null, value: mailHost }
+		] : [])
+	];
+};
+
+const toTerms = (text) => {
+	const value = text.toLowerCase();
+	return (value.includes(';') ? value.replace(/\s+/g, '').split(';') : value.split(/\s+/)).filter(Boolean);
+};
+
+const lookUpMx = async (resolver, record) => {
+	const exchanges = (await resolver.resolveMx(record.name)).sort((first, second) => { return first.priority - second.priority; });
+	return {
+		isMatch: exchanges.some((item) => { return item.priority === exchanges[0].priority && item.exchange.toLowerCase() === record.value; }),
+		found: exchanges.map((item) => { return `${item.priority} ${item.exchange}`; })
+	};
+};
+
+const lookUpTxt = async (resolver, record) => {
+	const prefix = (SHARED_TXT_PREFIXES.find((item) => { return record.value.startsWith(item); }) ?? '');
+	const found = (await resolver.resolveTxt(record.name)).map((chunks) => { return chunks.join(''); }).filter((text) => { return text.toLowerCase().startsWith(prefix); });
+	const terms = toTerms(found[0] ?? '');
+	return { isMatch: found.length === 1 && toTerms(record.value).every((term) => { return terms.includes(term); }), found };
+};
+
+const lookUpSrv = async (resolver, record) => {
+	const [, , port, host] = record.value.split(' ');
+	const services = await resolver.resolveSrv(record.name);
+	return {
+		isMatch: services.some((item) => { return item.port === Number(port) && item.name.toLowerCase() === host; }),
+		found: services.map((item) => { return `${item.priority} ${item.weight} ${item.port} ${item.name}`; })
+	};
+};
+
+const lookUpA = async (resolver, record, publicAddress) => {
+	const found = await resolver.resolve4(record.name);
+	return { isMatch: found.includes(await publicAddress), found };
+};
+
+const lookUpPtr = async (resolver, record, publicAddress) => {
+	const found = await resolver.reverse(await publicAddress);
+	return { isMatch: found.some((name) => { return name.toLowerCase() === record.value; }), found };
+};
+
+const DNS_LOOKUPS = { MX: lookUpMx, TXT: lookUpTxt, SRV: lookUpSrv, A: lookUpA, PTR: lookUpPtr };
+
+const readPublicAddress = async (resolver) => {
+	try {
+		return (await resolver.resolve4(PUBLIC_ADDRESS_NAME))[0];
+	} catch (error) {
+		throw new Error('Could not find the public IP address.');
+	}
+};
+
+const checkDnsRecord = async (resolver, record, publicAddress) => {
+	try {
+		const { isMatch, found } = await DNS_LOOKUPS[record.type](resolver, record, publicAddress);
+		if (isMatch) {
+			return { ...record, status: 'valid' };
+		}
+
+		return (found.length === 0 ? { ...record, status: 'missing' } : { ...record, status: 'different', found });
+	} catch (error) {
+		return { ...record, status: (NO_RECORD_CODES.includes(error.code) ? 'missing' : 'unknown') };
+	}
+};
+
+const clearResolverCache = async (module) => {
+	const container = findContainer(module, RESOLVER_SERVICE);
+	if (!container) {
+		throw new Error('MailServer is not fully running. Start it and try again.');
+	}
+
+	const { State: { Pid: pid } } = await docker.getContainer(container.id).inspect();
+	if (!pid) {
+		throw new Error('MailServer is not fully running. Start it and try again.');
+	}
+
+	process.kill(pid, 'SIGHUP');
+};
+
+const checkDns = async (config, socket, module) => {
+	const name = normalizeDomain(config?.domain);
+	const domain = module.toArray(module.getState('mailserver')?.domains).find((item) => { return item.name === name; });
+	if (!domain) {
+		throw new Error(`Add the domain ${name} first.`);
+	}
+
+	await clearResolverCache(module);
+	const resolver = new Resolver({ timeout: DNS_TIMEOUT_MS, tries: DNS_TRIES });
+	resolver.setServers([UNBOUND_ADDRESS]);
+	const publicAddress = readPublicAddress(resolver);
+	publicAddress.catch(() => {});
+	return { status: 'succeeded', records: await Promise.all(domain.records.map((record) => { return checkDnsRecord(resolver, record, publicAddress); })) };
+};
+
 const loadState = async (module) => {
 	if (!pendingLoad) {
 		pendingLoad = (async () => {
@@ -268,7 +393,8 @@ const loadState = async (module) => {
 			const domains = [...names].map((name) => {
 				return {
 					name,
-					dkim: (dkim[name] ?? null),
+					dkim: (dkim[name] ? { selector: dkim[name].selector } : null),
+					records: buildDnsRecords(name, defaultDomain, dkim[name]),
 					accounts: accounts.filter((account) => { return domainOf(account.email) === name; }).length,
 					aliases: aliases.filter((alias) => { return domainOf(alias.address) === name; }).length
 				};
@@ -532,6 +658,7 @@ export default {
 				return { status: 'succeeded' };
 			}
 		},
+		'app:mailserver:dns:check': { handler: checkDns },
 		'app:mailserver:domain:add': { job: 'app:mailserver:domain:add' },
 		'app:mailserver:domain:delete': { job: 'app:mailserver:domain:delete' },
 		'app:mailserver:dkim:regenerate': { job: 'app:mailserver:dkim:regenerate' },
