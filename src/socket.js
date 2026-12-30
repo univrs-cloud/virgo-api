@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { Server } from 'socket.io';
 import { folderPath } from './controllers/static.js';
+import * as contentSecurityPolicyUtils from './utils/content_security_policy.js';
 import * as readinessUtils from './utils/readiness.js';
 import * as trustedProxyUtils from './utils/trusted_proxy.js';
 import * as privateAddressUtils from './utils/private_address.js';
@@ -56,7 +57,7 @@ const gateStarting = (server) => {
 		if (isPage(request)) {
 			try {
 				const html = await fs.promises.readFile(path.join(folderPath, 'index.html'), 'utf8');
-				response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+				response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': contentSecurityPolicyUtils.POLICY });
 				response.end(html);
 				return;
 			} catch (error) {}

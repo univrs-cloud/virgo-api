@@ -2,10 +2,10 @@ import express from 'express';
 import compression from 'compression';
 import config from '../config.js';
 import authorizationHandler from './middleware/authorization_handler.js';
+import contentSecurityPolicyHandler from './middleware/content_security_policy_handler.js';
 import controllers from './controllers/index.js';
 import error404Handler from './middleware/error_404_handler.js';
 import errorHandler from './middleware/error_handler.js';
-import frameAncestorsHandler from './middleware/frame_ancestors_handler.js';
 import { relayAcmeChallenge } from './modules/configuration/fleet.js';
 import * as trustedProxyUtils from './utils/trusted_proxy.js';
 
@@ -22,7 +22,7 @@ function createApp() {
 		}
 	}));
 	app.use('/__misdirected', (request, response) => { response.status(421).end(); });
-	app.use(frameAncestorsHandler);
+	app.use(contentSecurityPolicyHandler);
 	app.use(express.json());
 	app.use(authorizationHandler);
 	app.use(controllers);
