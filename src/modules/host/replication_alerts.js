@@ -26,29 +26,32 @@ const errorOf = (replication) => {
 	return (replication.isBehind && replication.state === 'queued' ? BEHIND_ERROR : null);
 };
 
-const isSettled = (problem, replication, now) => {
-	if (!replication || replication.state === 'paused' || replication.lastSucceededAt > problem.since) {
+const isDropped = (problem, replication, now) => {
+	if (replication.state === 'paused') {
 		return true;
 	}
 
-	return replication.state === 'running' && now - replication.lastAttemptAt > ALERT_AFTER_MS;
+	return !problem.emailedAt && replication.state === 'running' && now - replication.lastAttemptAt > ALERT_AFTER_MS;
 };
 
 const updateProblems = (previous, replications, now) => {
-	const kept = previous.filter((problem) => {
-		return !isSettled(problem, replications.find((replication) => { return isSameItem(replication, problem); }), now);
-	});
 	return replications.flatMap((replication) => {
-		const problem = kept.find((entry) => { return isSameItem(entry, replication); });
+		const known = previous.find((entry) => { return isSameItem(entry, replication); });
+		const isFixed = Boolean(known && replication.lastSucceededAt > known.since);
+		const problem = (known && !isFixed && isDropped(known, replication, now) ? null : known);
 		const error = errorOf(replication);
 		if (error === null) {
-			return (problem ? [{ ...problem, isFailing: false }] : []);
+			if (!problem || (isFixed && !problem.emailedAt)) {
+				return [];
+			}
+
+			return [{ ...problem, isFailing: false, ...(isFixed && { fixedAt: (problem.fixedAt ?? replication.lastSucceededAt) }) }];
 		}
 
 		return [{
 			dataset: replication.dataset,
 			nodeId: replication.nodeId,
-			since: (problem?.since ?? now),
+			since: (problem && !isFixed ? problem.since : now),
 			emailedAt: (problem?.emailedAt ?? null),
 			error,
 			isFailing: true
@@ -64,11 +67,15 @@ const selectProblems = (problems, now) => {
 	}
 
 	return due.filter((problem) => {
-		return !problem.emailedAt && !problems.some((entry) => { return entry.emailedAt && entry.nodeId === problem.nodeId && entry.error === problem.error; });
+		return !problem.emailedAt && !problems.some((entry) => { return entry.emailedAt && entry.isFailing && entry.nodeId === problem.nodeId && entry.error === problem.error; });
 	});
 };
 
-const composeEmail = async (module, smtp, problems, nodes) => {
+const selectFixed = (problems) => {
+	return (problems.some((problem) => { return problem.emailedAt && !problem.fixedAt; }) ? [] : problems.filter((problem) => { return problem.fixedAt; }));
+};
+
+const composeEmail = async (module, smtp, problems, nodes, compose) => {
 	const items = [];
 	for (const problem of problems) {
 		const node = nodes.find((entry) => { return entry.id === problem.nodeId; });
@@ -76,17 +83,18 @@ const composeEmail = async (module, smtp, problems, nodes) => {
 			title: await module.getPlugin('replication').titleOf(problem.dataset),
 			nodeName: (node?.name || node?.address || 'a removed node'),
 			since: problem.since,
+			fixedAt: problem.fixedAt,
 			error: problem.error
 		});
 	}
-	return await replicationEmail.compose({ to: smtp.recipients, hostname: (module.getState('system')?.osInfo?.fqdn || 'this node'), problems: items });
+	return await compose({ to: smtp.recipients, hostname: (module.getState('system')?.osInfo?.fqdn || 'this node'), problems: items });
 };
 
-const sendEmail = async (module, smtp, problems, nodes) => {
-	const input = await composeEmail(module, smtp, problems, nodes);
+const sendEmail = async (module, smtp, problems, nodes, compose) => {
+	const input = await composeEmail(module, smtp, problems, nodes, compose);
 	const { exitCode, stderr } = await execa('msmtp', ['--', ...smtp.recipients], { input, reject: false, timeout: SEND_TIMEOUT_MS });
 	if (exitCode === 0) {
-		log.info(`Emailed ${problems.length} replication problems.`);
+		log.info(`Emailed ${problems.length} ${compose === replicationEmail.composeFixed ? 'fixed ' : ''}replication problems.`);
 		isSendFailing = false;
 		return true;
 	}
@@ -120,10 +128,17 @@ const checkProblems = async (module) => {
 		return entries.filter((entry) => { return entry.isEnabled; }).map((entry) => { return { ...entry, dataset }; });
 	});
 	let problems = updateProblems(previous, replications, now);
-	const selected = (smtp?.recipients?.length ? selectProblems(problems, now) : []);
-	if (selected.length && await sendEmail(module, smtp, selected, [...(peers || []), ...(externalPeers || [])])) {
+	const canEmail = Boolean(smtp?.recipients?.length);
+	const nodes = [...(peers || []), ...(externalPeers || [])];
+	const selected = (canEmail ? selectProblems(problems, now) : []);
+	if (selected.length && await sendEmail(module, smtp, selected, nodes, replicationEmail.composeProblems)) {
 		const isReminder = selected.some((problem) => { return problem.emailedAt; });
 		problems = problems.map((problem) => { return (selected.includes(problem) || (isReminder && problem.emailedAt) ? { ...problem, emailedAt: now } : problem); });
+	}
+
+	const fixed = (selected.length ? [] : selectFixed(problems));
+	if (fixed.length && (!canEmail || await sendEmail(module, smtp, fixed, nodes, replicationEmail.composeFixed))) {
+		problems = problems.filter((problem) => { return !fixed.includes(problem); });
 	}
 
 	if (JSON.stringify(problems) !== JSON.stringify(previous)) {
