@@ -178,9 +178,11 @@ const toService = (service, nodeDomain) => {
 	}
 
 	const volumes = toArray(service.volumes).map((volume) => {
-		const source = String(volume?.source ?? '').trim().replace(/^\/+|\/+$/g, '');
-		if (!FOLDER_PATTERN.test(source) || source.split('/').some((segment) => { return segment === '.' || segment === '..'; })) {
-			throw new Error(`'${source}' is not a valid folder for the ${name} service.`);
+		const requestedSource = String(volume?.source ?? '').trim();
+		const folder = requestedSource.replace(/^\/+|\/+$/g, '');
+		const source = (requestedSource.startsWith('/') ? `/${folder}` : folder);
+		if (!FOLDER_PATTERN.test(folder) || folder.split('/').some((segment) => { return segment === '.' || segment === '..'; })) {
+			throw new Error(`'${source}' is not a valid ${requestedSource.startsWith('/') ? 'path on the node' : 'folder'} for the ${name} service.`);
 		}
 
 		const target = String(volume?.target ?? '').trim();
@@ -282,7 +284,10 @@ const toCompose = (module, app) => {
 		if (service.volumes.length > 0) {
 			definition.volumes = [...service.volumes]
 				.sort((first, second) => { return Number(second.isReadOnly) - Number(first.isReadOnly); })
-				.map((volume) => { return `\${APP_DIR:-${module.appsDir}/${app.name}}/${volume.source}:${volume.target}${volume.isReadOnly ? ':ro' : ''}`; });
+				.map((volume) => {
+					const source = (volume.source.startsWith('/') ? volume.source : `\${APP_DIR:-${module.appsDir}/${app.name}}/${volume.source}`);
+					return `${source}:${volume.target}${volume.isReadOnly ? ':ro' : ''}`;
+				});
 		}
 
 		if (service.domain !== '') {

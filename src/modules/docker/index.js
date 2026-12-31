@@ -18,7 +18,7 @@ const log = createLog('docker');
 
 const CUSTOM_MARKER = 'custom';
 const TEMPLATES_FETCH_TIMEOUT_MS = 15000;
-const VOLUME_PATTERN = /^\$\{APP_DIR(?::-[^}]*)?\}\/(.+?):([^:]+?)(:ro)?$/;
+const VOLUME_PATTERN = /^(?:\$\{APP_DIR(?::-[^}]*)?\}\/|(?=\/))(.+?):([^:]+?)(:ro)?$/;
 const PORT_PATTERN = /^(\d+):(\d+)\/(tcp|udp)$/;
 const LABEL_PATTERN = /^traefik\.http\.(services|routers)\.[^.]+\.(loadbalancer\.server\.port|rule|middlewares)=(.*)$/;
 const HOST_PATTERN = /Host\(`([^`]+)`\)/g;
